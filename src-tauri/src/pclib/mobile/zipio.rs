@@ -194,7 +194,10 @@ pub fn unsafe_reason(e: &Entry) -> Option<&'static str> {
         return Some("link");
     }
     let raw = &e.raw_name;
-    if raw.contains(&b'\\') || raw.contains(&0u8) {
+    // ★V232 (A-157): \ と NUL は、パスに使う名前（UTF-8 として読める名前）だけを見る。読めない名前（印の無い Shift_JIS ほか）は
+    //  パスに使わず、選んだアルバムへ番号の名前で入る（entry_name が None）＝「表」「ソ」「能」の 2 バイト目の 0x5C で zip ごと断らない。
+    //  ../・絶対パス・ドライブ名は今までどおり生のバイトで見る（Shift_JIS の 2 バイト目に / . : は来ない）
+    if entry_name(e).is_some() && (raw.contains(&b'\\') || raw.contains(&0u8)) {
         return Some("backslash");
     }
     if raw.first() == Some(&b'/') {

@@ -50,7 +50,10 @@
     { "name": "mobile_export_all_begin", "body": "args", "args": { "name": "メモアニマ_全作品_2026-11-17" }, "argsType": "ExportAllArgs", "returns": "string" },
     { "name": "mobile_export_all_status", "body": "args", "args": { "job": "0123456789abcdef" }, "argsType": "JobArgs", "returns": "zipio::ExportAllStatus" },
     { "name": "mobile_export_all_cancel", "body": "args", "args": { "job": "0123456789abcdef" }, "argsType": "JobArgs", "returns": "null" },
-    { "name": "mobile_library_notes", "body": "none", "returns": "iotmp::LibraryNote[]" }
+    { "name": "mobile_library_notes", "body": "none", "returns": "iotmp::LibraryNote[]" },
+    { "name": "mobile_out_share_at", "body": "args", "args": { "tag": "0123456789abcdef", "req": "r1", "x": 900, "y": 40, "w": 120, "h": 44 }, "argsType": "OutShareAtArgs", "returns": "null" },
+    { "name": "mobile_aac_available", "body": "args", "args": { "sampleRate": 48000, "channels": 2 }, "argsType": "AacProbeArgs", "returns": "bool" },
+    { "name": "mobile_aac_encode", "body": "args", "args": { "tag": "0123456789abcdef", "sampleRate": 48000, "channels": 2, "req": "r1" }, "argsType": "AacEncodeArgs", "returns": "null" }
   ],
   "androidCommands": [
     { "name": "mobile_chunk_begin", "args": { "kind": "saveNew", "total": 9 }, "argsType": "ChunkBeginArgs", "returns": "string" },

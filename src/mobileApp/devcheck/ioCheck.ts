@@ -11,7 +11,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { estimateExport } from "../../editor/exportCore";
 import type { FrameSource } from "../../editor/frameSource";
 import { pcmS16ToWav } from "../../editor/audio";
-import { exportAllName, makeIoPort, type InItem, type IoPort } from "../../mobile/ioPort";
+import { exportAllName, type InItem, type IoPort } from "../../mobile/ioPort";
+import { mobileIo } from "../../mobile/io/mobileIo";
 import { runMobileExport, type MobileExportKind } from "../../mobile/io/exportMobile";
 import { probeMp4Caps } from "../../mobile/io/mp4Encode";
 
@@ -39,8 +40,13 @@ function log(s: string): void {
   if (logEl) logEl.textContent = lines.slice(-80).join("\n");
   void invoke("mobile_dev_log", { args: { line: `[V229 io] ${s}` } }).catch(() => undefined);
 }
+/** ★V231 (iOS): 共有の吹き出しを出すボタンの位置 */
+function anchorOf(id: string) {
+  const r = document.querySelector(`[data-id="${id}"]`)?.getBoundingClientRect();
+  return r ? { x: r.left, y: r.top, w: r.width, h: r.height } : undefined;
+}
 function port(): IoPort {
-  if (!io) io = makeIoPort(invoke, /android/i.test(navigator.userAgent) ? "android" : "ios");
+  if (!io) io = mobileIo(invoke); // ★V231: 画面と同じ口（iOS はネイティブの AAC）
   return io;
 }
 async function guarded(name: string, f: () => Promise<unknown>): Promise<void> {
@@ -202,7 +208,7 @@ export function ioCheckView(): HTMLElement {
           log(`書き出した ${k}: ${r.size} B・${r.ms.toFixed(0)} ms`);
         })
       ),
-      b("io-share", "共有", async () => lastOut && log(`共有: ${await port().share(lastOut.tag)}`)),
+      b("io-share", "共有", async () => lastOut && log(`共有: ${await port().share(lastOut.tag, anchorOf("io-share"))}`)),
       b("io-save", "保存", async () => lastOut && log(`保存: ${await port().saveAs(lastOut.tag)}`)),
       b("io-out-work", ".memoanima を渡す（一番上の作品）", async () => {
         const list = (await invoke("mobile_library_list")) as { works: { album: string; name: string }[] };

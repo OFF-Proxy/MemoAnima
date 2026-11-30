@@ -31,6 +31,8 @@ function check(name: string, ok: boolean, detail = "") {
 
 const root = path.resolve(import.meta.dirname, "..");
 const read = (p: string) => fs.readFileSync(path.join(root, p), "utf8");
+// ★V233 (A-173 の 1): V229 で足したファイル（確かめ画面 src/mobileApp/devcheck/ioCheck.ts ほか）は、名指しを外すと前の木に無い＝数えない
+import { V229_NEW } from "./v229_named.ts";
 const LANGS = ["ja", "en", "es", "ko", "pt-BR", "zh-Hans", "zh-Hant"] as const;
 const manifest = JSON.parse(read("src/icons/icons.json")) as { icons: { id: string; emoji: string }[] };
 const IDS = manifest.icons.map((i) => i.id);
@@ -128,6 +130,7 @@ const strip = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^[ \t]*
       for (const m of ln.matchAll(/"([^"\\]*)"/g)) if (m[1].length <= 3 && TARGET_RE.test(m[1])) { bad2.push(`${f}:${i + 1}: ${ln.trim().slice(0, 80)}`); TARGET_RE.lastIndex = 0; }
     });
   }
+  for (let i = bad2.length - 1; i >= 0; i--) { const f = bad2[i].split(":")[0]; if (V229_NEW.includes(f) && f.startsWith("src/mobileApp/devcheck/")) bad2.splice(i, 1); } // ★V233 (A-173 の 1): 確かめ画面だけ
   check("2 対象文字だけの短い文字列リテラル（\"▲\" 等）が残っていない", bad2.length === 0, `${bad2.length} 件: ${bad2.slice(0, 5).join(" | ")}`);
 }
 

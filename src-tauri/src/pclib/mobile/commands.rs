@@ -646,6 +646,43 @@ pub struct InPickArgs {
     pub multiple: bool,
     pub req: String,
 }
+/// ★V231 (iOS): 共有を押したボタンの位置（WebView の CSS の px）
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OutShareAtArgs {
+    pub tag: String,
+    pub req: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+/// ★V231 (iOS): AAC を使えるか（sampleRate・チャンネル）
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AacProbeArgs {
+    pub sample_rate: u32,
+    pub channels: u32,
+}
+/// ★V231 (iOS): PCM の書きかけの名札と形
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AacEncodeArgs {
+    pub tag: String,
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub req: String,
+}
+/// ★V231 (iOS): 符号にした音（塊の並びの名札・大きさ・塊の数・前置きのサンプルの数・頭の情報の 16 進）
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AacEncoded {
+    pub tag: String,
+    pub size: u64,
+    pub packets: u64,
+    pub priming: u64,
+    pub asc: String,
+}
 /// ライブラリへ写す
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -883,9 +920,44 @@ pub fn mobile_out_share(app: tauri::AppHandle, webview: tauri::Webview, args: Ou
     {
         android_io(&webview, "ioShare", vec![p.to_string_lossy().into_owned(), mime, args.req], false, "\"failed\"")
     }
-    #[cfg(not(target_os = "android"))]
+    // ★V231 (iOS): 共有シート（吹き出しは WebView の真ん中から。押したボタンからにするなら mobile_out_share_at）
+    #[cfg(target_os = "ios")]
+    {
+        let _ = (webview, mime);
+        if super::ios_io::native::share(&p, &args.req, [0.0; 4]) {
+            Ok(())
+        } else {
+            Err(code::BAD_REQUEST.to_string())
+        }
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let _ = (webview, p, mime);
+        Err(code::UNSUPPORTED.to_string())
+    }
+}
+
+/// ★V231 (iOS・IO27): 共有シートを、押したボタンから吹き出しで出す（x・y・w・h は画面〔WebView〕の CSS の px）。結果は window.__mbIoDone(req,
+///  "shared"|"cancelled"|"failed")。共有したファイルはすぐには消さない（24 時間の決まり）。Android は unsupported（mobile_out_share を使う）
+#[tauri::command]
+pub fn mobile_out_share_at(app: tauri::AppHandle, args: OutShareAtArgs) -> Result<(), String> {
+    check_req(&args.req)?;
+    if ![args.x, args.y, args.w, args.h].iter().all(|v| v.is_finite() && *v >= 0.0 && *v <= 100_000.0) {
+        return Err(code::BAD_REQUEST.to_string());
+    }
+    let io = io_dirs_from_app(&app)?;
+    let (p, _name) = iotmp::out_finished(&io, &args.tag).map_err(String::from)?;
+    #[cfg(target_os = "ios")]
+    {
+        if super::ios_io::native::share(&p, &args.req, [args.x, args.y, args.w, args.h]) {
+            Ok(())
+        } else {
+            Err(code::BAD_REQUEST.to_string())
+        }
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = p;
         Err(code::UNSUPPORTED.to_string())
     }
 }
@@ -922,9 +994,72 @@ pub fn mobile_in_pick(app: tauri::AppHandle, webview: tauri::Webview, args: InPi
     {
         android_io(&webview, "ioPick", vec![args.kind, io.inbox().to_string_lossy().into_owned(), args.req], args.multiple, "[]")
     }
-    #[cfg(not(target_os = "android"))]
+    // ★V231 (iOS): 文書の選択（写して受け取る形）・写真の選択（権限の要らない形）。写った物は ma_rs_io_take が一時の場所へ
+    #[cfg(target_os = "ios")]
     {
         let _ = webview;
+        if super::ios_io::native::pick(&args.kind, args.multiple, &args.req) {
+            Ok(())
+        } else {
+            Err(code::BAD_REQUEST.to_string())
+        }
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = webview;
+        Err(code::UNSUPPORTED.to_string())
+    }
+}
+
+/// ★V231 (iOS・Q-1＝B): 音つきの MP4 の音を、ネイティブ（AVFoundation）で AAC-LC にできるか。Android とデスクトップは false
+#[tauri::command]
+pub fn mobile_aac_available(args: AacProbeArgs) -> Result<bool, String> {
+    #[cfg(target_os = "ios")]
+    {
+        Ok(super::ios_io::aac_lc_asc(args.sample_rate, args.channels).is_some() && super::ios_io::native::aac_ok(args.sample_rate, args.channels))
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = args;
+        Ok(false)
+    }
+}
+
+/// ★V231 (iOS・Q-1＝B・§6 の 6): 書きかけの PCM（mobile_out_begin("pcm") と mobile_out_write_raw で書いたもの・s16le・インターリーブ）を
+///  AAC-LC（192kbps 前後）にする。裏のスレッドで符号にし、結果は window.__mbIoDone(req, AacEncoded か "failed")。符号にした塊（4 バイトの
+///  長さ LE＋中身の並び）は一時の場所の名札に置く（JS は mobile_in_read で読む）。PCM の書きかけは消す。符号にできなければ "failed"
+///  （音を黙って落とさない＝IO6。呼ぶ側は「音つきは作れない」にする）
+#[tauri::command]
+pub fn mobile_aac_encode(app: tauri::AppHandle, webview: tauri::Webview, args: AacEncodeArgs) -> Result<(), String> {
+    check_req(&args.req)?;
+    let io = io_dirs_from_app(&app)?;
+    let asc = super::ios_io::aac_lc_asc(args.sample_rate, args.channels).ok_or_else(|| code::BAD_REQUEST.to_string())?;
+    let pcm = iotmp::out_pcm_part(&io, &args.tag).map_err(String::from)?;
+    #[cfg(target_os = "ios")]
+    {
+        std::thread::spawn(move || {
+            let mut res: Result<(i64, i64), i64> = Err(-4);
+            let item = iotmp::in_put_with(&io, "aac", false, |tmp| {
+                res = super::ios_io::native::aac_encode(&pcm, tmp, args.sample_rate, args.channels, 192_000);
+                if res.is_ok() {
+                    Ok(())
+                } else {
+                    Err(Refusal(code::UNSUPPORTED))
+                }
+            });
+            let _ = iotmp::out_abort(&io, &args.tag);
+            let json = match (item, res) {
+                (Ok(it), Ok((packets, priming))) => serde_json::to_string(&AacEncoded { tag: it.tag, size: it.size, packets: packets as u64, priming: priming.max(0) as u64, asc: hex::encode(asc) }).unwrap_or_else(|_| "\"failed\"".to_string()),
+                _ => "\"failed\"".to_string(),
+            };
+            let _ = webview.eval(&format!("window.__mbIoDone && window.__mbIoDone('{}', {})", args.req, json));
+        });
+        Ok(())
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = (pcm, asc, webview);
+        let _ = iotmp::out_abort(&io, &args.tag);
         Err(code::UNSUPPORTED.to_string())
     }
 }
@@ -1142,6 +1277,10 @@ pub const COMMANDS: &[&str] = &[
     "mobile_export_all_status",
     "mobile_export_all_cancel",
     "mobile_library_notes",
+    // ★V231 (iOS): 共有を押したボタンから・音つきの MP4 の音（ネイティブの AAC）。登録は iOS だけ（mobile_app.rs の iOS の cfg）
+    "mobile_out_share_at",
+    "mobile_aac_available",
+    "mobile_aac_encode",
 ];
 
 /// ★モバイルの登録の表。run() へつなぐのは M-1b（`.invoke_handler(pclib::mobile::commands::handler())`）。
@@ -1197,7 +1336,10 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         mobile_export_all_begin,
         mobile_export_all_status,
         mobile_export_all_cancel,
-        mobile_library_notes
+        mobile_library_notes,
+        mobile_out_share_at,
+        mobile_aac_available,
+        mobile_aac_encode
     ]
 }
 

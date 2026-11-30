@@ -1,0 +1,2 @@
+/* V231 (M-4・IO27): 共有シートの「ビデオを保存」「画像を保存」で、写真に足す許可を聞くときの説明 */
+"NSPhotoLibraryAddUsageDescription" = "Usado ao salvar no app Fotos os vídeos e as imagens exportados.";

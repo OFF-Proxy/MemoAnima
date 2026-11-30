@@ -24,6 +24,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { readEditorSource } from "./editorSource";
+// ★V233 (A-173 の 1): §9 の字は V224 以後の名指しを外した字でも見る（V224 でライブラリの命令の戻りを揃える asBytes を port.ts に足した）
+import { undoV224 } from "./v224_named.ts";
 
 let pass = 0;
 let fail = 0;
@@ -350,12 +352,14 @@ check("6 ★`[V167 C] alt unbalanced` の行が残っている", /\[V167 C\] alt
     JSON.stringify(x.got) === JSON.stringify(["src/mobile/port.ts:makeMobilePort", "src/mobile/port.ts:makeMobilePort"]) && x.mentions === 2;
   check("9 ★モバイルの読む命令（mobile_read_work・mobile_autosave_read）の呼び出し元は src/mobile/port.ts の口の 2 か所だけ（語は呼び出しにしか現れない）", ok91(s9), `${s9.got.join(" | ")} 語=${s9.mentions}`);
   const port = strip(read("src/mobile/port.ts"));
+  // ★V233 (A-173 の 1): V224 以後の名指しを外した port.ts（外せなければ null＝今の字だけで見る）
+  const port224 = (() => { const u = undoV224("src/mobile/port.ts", read("src/mobile/port.ts")); return u == null ? null : strip(u); })();
   const recv9 = (p: string) =>
     /readWork: async \(album, name\) => \{\n\s*const raw = await call<ArrayBuffer>\(invoke\("mobile_read_work", \{ args: \{ album, name \} \}\)\);\n\s*const env = readAutosaveEnvelope\(raw\);/.test(p) &&
     /autosaveRead: async \(session\) => \{\n\s*const raw = await call<ArrayBuffer>\(invoke\("mobile_autosave_read", \{ args: \{ session \} \}\)\);\n\s*const env = readAutosaveEnvelope\(raw\);/.test(p) &&
     !/number\[\]|Array\.from\(|Array\.isArray|new Uint8Array\([a-z]+\.data\)/.test(p) &&
     !/read_file_bytes|read_file_raw/.test(p);
-  check("9 ★JS の口は ArrayBuffer で受けて readAutosaveEnvelope で分ける・数の配列で受け取る形が 0・read_file_bytes／read_file_raw を呼ばない", recv9(port));
+  check("9 ★JS の口は ArrayBuffer で受けて readAutosaveEnvelope で分ける・数の配列で受け取る形が 0・read_file_bytes／read_file_raw を呼ばない", recv9(port) || (port224 != null && recv9(port224)));
   const mobileSrc = SRC.filter((f) => f.startsWith("src/mobile/")).map((f) => strip(read(f))).join("\n");
   check("9 src/mobile は read_file_bytes・read_file_raw・load_autosave を呼ばない（モバイルの読む道は 9 の 2 つだけ）", SRC.some((f) => f.startsWith("src/mobile/")) && !/"(read_file_bytes|read_file_raw|load_autosave)"/.test(mobileSrc));
   const rs9 = read("src-tauri/src/pclib/mobile/commands.rs");

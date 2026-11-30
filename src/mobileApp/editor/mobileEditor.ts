@@ -31,6 +31,7 @@ import { KeyboardHandler, MOBILE_COMMANDS, type KeyEventLike } from "../input/ke
 import { WheelGesture } from "../view/wheel";
 import { screenSize, setScreenOverride, realScreenWidth } from "../view/screen";
 import { installPencilTap, pencilTapDo, pencilTapAttached } from "../ios/pencilTap";
+import { playbackSession } from "../ios/audioSession";
 import type { CommandId, Preset } from "../../keymap";
 import { primaryMod } from "../../platform";
 import { dialogOpen } from "../ui/dialogs";
@@ -449,6 +450,10 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
         break;
       case "peek":
         if (this.xformActive) this.mbPeek(true);
+        break;
+      case "eraserHold":
+        // ★V232 (A-145): PC の runCommand と同じコアの口（離すのは keyboard.ts の eraserHoldRelease）
+        this.eraserHoldStart(this.mbKeys?.pendingKey() ?? null);
         break;
       case "mini":
         this.mbMini = !this.mbMini;
@@ -1117,6 +1122,10 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
         this.mbSpacePan = on;
       },
       peek: (on) => this.mbPeek(on),
+      eraserHoldRelease: (code) => {
+        const k = this.eraserHoldKey();
+        if (k !== undefined && (code === null || k === null || k === code)) this.eraserHoldEnd();
+      },
       peeking: () => this.mbXformPeek,
       pointerSessionEnd: () => this.mbInterrupt(),
       now: () => performance.now(),
@@ -2994,7 +3003,16 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     el.append(
       row(mt("mb.more.post.btn"), "post", null),
       row(t("ed.saveAs.btn"), "save", () => this.mbHost?.saveAs()),
-      row(mt("mb.more.image.btn"), "camera", null),
+      // ★V231 (部C・C-4): 画像（写真から・ファイルから → PC と同じ変換 → コアの配置の口）
+      row(mt("mb.more.image.btn"), "camera", () =>
+        void import("./imageSheet").then((m) =>
+          m.imageImportFlow({
+            placeConvertedImage: (src, tr) => this.placeConvertedImage(src, tr),
+            placeConvertedFrames: (src, tr) => this.placeConvertedFrames(src, tr),
+            log: (l) => this.cb.appendLog?.(l),
+          })
+        )
+      ),
       row(t("ed.tool.audio.label"), "audio", null),
       row(mt("mb.more.clearFrame.btn"), "clear", () => this.runCoreCommand("edit.clearFrame"), true),
       row(t("lib.settings.title"), "gear", () => this.mbHost?.settings())
@@ -3340,6 +3358,8 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
   /** ［＋ まとめて］: 先に変形の途中を止める（PC と同じ xformGuard）→ 小窓 → コアの addFrames */
   private async mbAddFramesAsk(): Promise<void> {
     if (this.xformGuard()) return;
+    // ★V232 (A-151 の 2): 小窓の前に再生を止める（PC の onAddFramesClick と同じ。起点は止めたときのコマ）
+    if (this.playing) this.stopPlayback();
     const r = await askAddFrames();
     if (!r || !this.mounted) return;
     await this.addFrames(r.count, r.duplicate);
@@ -3349,6 +3369,8 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
   private async mbWobbleAsk(): Promise<void> {
     if (this.xformGuard()) return;
     if (!this.project.frames[this.frameIndex]) return;
+    // ★V232 (A-151 の 2): 小窓の前に再生を止める（PC の onWobbleClick と同じ。見本と起点は止めたときのコマ）
+    if (this.playing) this.stopPlayback();
     const opt = await askWobble({
       project: this.project,
       frameIndex: this.frameIndex,
@@ -3418,6 +3440,13 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
   }
   protected override rebuildFilm(): void {
     this.mbRebuildFilm();
+  }
+  /** ★V232 (A-146): 他のコマの見た目も変わった（レイヤーの表示・不透明度・並べ替えほか）→ 見えているコマの絵を全部描き直す（PC と同じコアの口）。
+   *  見えていないコマは見えたときに今の状態で描かれる。眠っているコマは今までどおり起こさない（白のまま・起きたときに描く） */
+  protected override repaintFilmLayers(): void {
+    const seen = new Set<number>();
+    for (const v of this.mbFilms) for (const i of v.visible) seen.add(i);
+    for (const i of seen) this.paintFilmThumb(i);
   }
   protected override rebuildLayers(): void {
     super.rebuildLayers(); // V214: 組み直す前に選択の手入れ（コアの既定）
@@ -3674,6 +3703,9 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     this.mbRoot?.classList.remove("mb-busy");
   }
   protected override playStateShown(playing: boolean): void {
+    // ★V231 (Q-2): 音のある作品を再生している間だけ、消音のスイッチに関係なく鳴らす（止めたら戻す）
+    const a = this.project?.audio;
+    playbackSession(playing && !!a && (!!a.bgm || a.se.length > 0));
     const b = this.mbEl.play;
     if (!b) return;
     b.replaceChildren(icon(playing ? "pause" : "play", 22));

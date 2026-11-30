@@ -34,6 +34,8 @@ pub mod fingerprint;
 pub mod init;
 // V229 (M-4): 出し入れの一時の場所・中身で見分ける・ライブラリへ写す・D-18
 pub mod iotmp;
+// ★V231 (M-4・iOS): 出し入れの iOS のネイティブとのつなぎ（ネイティブの口は中の iOS の cfg だけ・決まりは cargo test で回す）
+pub mod ios_io;
 // V224 (M-2c): ライブラリの命令（一覧・サムネ・ヘッダ・作品とアルバムを消す・控えから戻す。場所は Rust が決める）
 pub mod library;
 pub mod names;

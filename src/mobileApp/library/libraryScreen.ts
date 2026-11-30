@@ -36,6 +36,9 @@ import { mergeFor, readMobileSettings, type SettingChange } from "../settings/mo
 import { openSettings, screensHost, soonBtn, type SettingsHandle } from "../settings/settingsScreen";
 import { listLibrary, type LibraryListing } from "./libraryList";
 import { LibraryPreview } from "./preview";
+// ★V231 (部C・M-4): 出し入れの画面（取り込む・選ぶ箱・受け取り・書き出しのシート・全部書き出す）
+import { chooseAndImport, exportAllFlow, exportSheet, importFlow, takeReceived, type ImportCtx } from "./ioSheets";
+import { ioLock } from "../../mobile/io/ioLock";
 import { holdBackground, type InertNode } from "../ui/modalInert";
 import { queueSettingsWrites } from "../settings/writeQueue";
 import {
@@ -280,7 +283,7 @@ function build(): void {
     tabs,
     h("label", "mb-lib-searchbox", icon("zoom", 20), si),
     h("span", "mb-lib-spacer"),
-    soonBtn("mb-lib-import", mt("mb.lib.import.btn"), icon("import", 22), txt("", mt("mb.lib.import.btn"))),
+    btn("mb-lib-import", mt("mb.lib.import.btn"), () => void importFlow(ioCtx()), icon("import", 22), txt("", mt("mb.lib.import.btn"))),
     btn("mb-lib-new", t("lib.newNote.btn"), () => void openNew(), icon("pen", 22), (E.newLabel = txt("", t("lib.newNote.btn")))),
     iconBtn("mb-lib-gear", t("lib.settings.title"), "gear", () => openLibrarySettings(), 24)
   );
@@ -336,6 +339,61 @@ function build(): void {
     old?.remove();
     screensHost().append(r);
   }
+}
+
+// ---------------- ★V231 (部C・M-4): 出し入れ ----------------
+
+/** 描く画面の間に受け取った（ライブラリへ戻ったら選ぶ箱） */
+let receivedPending = false;
+
+function ioCtx(): ImportCtx {
+  return {
+    album: () => sel.album,
+    refresh: (prefer) => refresh(prefer ?? null),
+    openWork: (a, name, size) => openWork(a, name, size),
+    log: (l) => deps.log(l),
+  };
+}
+
+/** 受け取りの知らせ（起動のときと window.__mbIoInbox）。描く画面が開いていればお知らせだけ（その場では取り込まない） */
+async function onReceived(): Promise<void> {
+  if (screen) {
+    receivedPending = true;
+    toast(mt("mb.io.received.msg"));
+    return;
+  }
+  if (busy || settingsUi) {
+    receivedPending = true;
+    return;
+  }
+  // ★出し入れの最中（書き出し・選ぶ箱・全部書き出す）は受け取らない（受け取りは 1 回しか返らない＝ここで受けると落とす）。少し待って試し直す
+  if (ioLock.busy) {
+    receivedPending = true;
+    setTimeout(() => {
+      if (receivedPending && !screen) {
+        receivedPending = false;
+        void onReceived();
+      }
+    }, 1500);
+    return;
+  }
+  const items = await takeReceived();
+  if (items.length) await chooseAndImport(ioCtx(), items);
+}
+
+/** ［書き出し］: 選んでいる作品を読んで、書き出しのシートへ */
+async function exportSelected(): Promise<void> {
+  const ref = sel.work;
+  if (!ref || screen || busy) return;
+  let project: Project;
+  try {
+    project = (await readProject(deps.port, ref.album, ref.name, hooks())).project;
+  } catch (e) {
+    deps.log(`[V231] export-read failed ${isRefusal(e) ? refusalCode(e) : "unreadable"}`);
+    toast(mt("mb.io.failed.msg"));
+    return;
+  }
+  await exportSheet({ project, album: ref.album, name: ref.name, frame: loaded && keyOf(loaded) === keyOf(ref) ? preview.frameIndex() : 0, log: (l) => deps.log(l) });
 }
 
 function albumOps(): HTMLElement {
@@ -411,6 +469,11 @@ function render(): void {
   renderOps();
   renderShelf();
   syncStage();
+  // ★V231 (部C): 描く画面の間に受け取ったものは、ライブラリへ戻ったときに選ぶ箱を出す
+  if (!screen && receivedPending) {
+    receivedPending = false;
+    void onReceived();
+  }
 }
 
 function renderAlbums(): void {
@@ -471,7 +534,7 @@ function renderOps(): void {
     "div",
     "mb-lib-actions",
     btn("mb-lib-act mb-lib-edit", mt("mb.lib.edit.btn"), () => void editSelected(), icon("pen", 20), txt("", mt("mb.lib.edit.btn"))),
-    soonBtn("mb-lib-act mb-lib-export", t("ed.export.btn"), icon("export", 20), txt("", t("ed.export.btn"))),
+    btn("mb-lib-act mb-lib-export", t("ed.export.btn"), () => void exportSelected(), icon("export", 20), txt("", t("ed.export.btn"))),
     popBtn("mb-lib-act", t("lib.chip.move.title"), "move", icon("folder-open", 20), txt("", mt("mb.lib.move.btn"))),
     soonBtn("mb-lib-act", mt("mb.lib.post.btn"), icon("post", 20), txt("", mt("mb.lib.post.btn"))),
     popBtn("mb-lib-act mb-lib-morebtn", mt("mb.lib.more.title"), "more", icon("more", 22))
@@ -1505,6 +1568,8 @@ function openLibrarySettings(): void {
       merge: (values) => {
         deps.port.settingsMerge(values).catch((e) => deps.log(`[V225] settings-merge refused ${refusalCode(e)}`));
       },
+      // ★V231 (部C・C-3): 設定の「ライブラリ」の［全部書き出す］
+      exportAll: () => void exportAllFlow((l) => deps.log(l)),
       applied: (c, now) => {
         applyAppSetting(c, now);
         if (c.id === "lang") {
@@ -1609,6 +1674,9 @@ export async function startLibrary(d: LibraryDeps): Promise<void> {
   await refresh(null);
   await propose();
   await proposeRecover();
+  // ★V231 (部C・C-1): 受け取ったもの（共有・このアプリで開く）。起動のときに 1 回、そのあとはネイティブの知らせ（window.__mbIoInbox）で
+  (window as unknown as { __mbIoInbox?: () => void }).__mbIoInbox = () => void onReceived();
+  await onReceived();
 }
 
 /** 確かめ画面と検査: いま開いている描く画面 */

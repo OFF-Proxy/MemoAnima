@@ -1,6 +1,6 @@
 // V220 (M-2b-1b・要件 docs/REQ_mobile_ui_v1.md §7・U-15・docs/REQ_mobile_m2_editor.md §5-1 の 3): **PC のコマンドのモバイルの置き場**。
 //
-// ★漏斗: 置き場は**この表 1 か所**で持つ（UI §7 の「漏斗・明示・網」）。`keymap.ts` の `COMMANDS`（59）の全部に、広・中・狭の置き場と、
+// ★漏斗: 置き場は**この表 1 か所**で持つ（UI §7 の「漏斗・明示・網」）。`keymap.ts` の `COMMANDS`（60・V232 で 59 → 60）の全部に、広・中・狭の置き場と、
 //  出さないときの理由を持つ。網は scripts/v220_smoke.ts [P]（表と COMMANDS を突き合わせる・1 件消しても 1 件足しても赤）。
 // ★置き場は「どこに（PlaceId）」と「いつから（Milestone＝その置き場ができる回）」の組で持つ（例: 書き出しは、右の列で M-4 から）。
 //  M-2b-2 の横（広）の描く画面・M-2b-3 の縦（中）と広げたタイムラインとハードウェアキーボード・M-3 のスマホ（狭）・M-4 の取り込みと
@@ -74,6 +74,8 @@ export interface CommandPlace {
   wide: Slot;
   medium: Slot;
   narrow: Slot;
+  /** ★V232: 版で入ったコマンド（区分の回の表に無い・ハードウェアキーボードだけのもの）。v2.0.1 の A-145 の 1 つだけ */
+  since?: "2.0.1";
 }
 
 // ---- 書き方の手伝い（表を短くするだけ） ----
@@ -110,11 +112,13 @@ const frameOp = (id: CommandId): CommandPlace => ({
   narrow: p(["timelineExpanded", N], ["frameLongPressBar", N]),
 });
 
-/** ★置き場の表（UI §7-1・`COMMANDS` の 59 と同じ並び） */
+/** ★置き場の表（UI §7-1・`COMMANDS` の 60 と同じ並び。★V232: v2.0.1 の A-145 で 59 → 60） */
 export const COMMAND_PLACES: readonly CommandPlace[] = [
   tool("tool.pen", false),
   tool("tool.brush", false),
   tool("tool.eraser", false),
+  // ★V232 (A-145・v2.0.1): 押している間だけ消しゴム。ハードウェアキーボードの割り当てだけ（画面の札は無し・既定のキーも無し）
+  { id: "tool.eraserHold", wide: none("keyboardOnly"), medium: none("keyboardOnly"), narrow: none("keyboardOnly"), since: "2.0.1" },
   tool("tool.fill", false),
   tool("tool.shape", false),
   tool("tool.text", false),

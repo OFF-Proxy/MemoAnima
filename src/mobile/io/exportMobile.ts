@@ -36,6 +36,8 @@ export class MobileExportError extends Error {
 }
 
 export interface MobileExportRequest {
+  /** ★V232: 呼ぶ側が出し入れの鍵（ioLock）をもう持っている。true なら runMobileExport は鍵を取らない（放すのも呼ぶ側） */
+  lockHeld?: boolean;
   kind: MobileExportKind;
   src: FrameSource;
   scale: number;
@@ -72,7 +74,8 @@ export async function writeBlob(out: ByteSink, blob: Blob, cancel: { cancelled: 
 
 /** ★書き出しを 1 回。成功で終えた一時ファイルの名札と大きさを返す。やめた・失敗は一時ファイルを消してから MobileExportError を投げる */
 export async function runMobileExport(req: MobileExportRequest, beginOut: (ext: string) => Promise<OutFile>): Promise<{ tag: string; size: number; ext: string; mime: string }> {
-  const release = ioLock.acquire("export");
+  // ★V232: 呼ぶ側が鍵をもう持っている（音のミックスから書き終えるまでを 1 つにする）ときは取らない
+  const release = req.lockHeld ? () => undefined : ioLock.acquire("export");
   if (!release) throw new MobileExportError("busy");
   const prog = req.onProgress ?? (() => undefined);
   const t = outTypeOf(req.kind);

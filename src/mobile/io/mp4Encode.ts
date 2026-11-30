@@ -83,13 +83,37 @@ export function audioConfigFor(sampleRate: number, channels: number): AudioEncod
   return { codec: AAC_CODEC, sampleRate, numberOfChannels: channels, bitrate: AAC_BITRATE };
 }
 
+/** ★V231 (iOS・Q-1＝B・§6 の 6): 音をネイティブ（AVFoundation）で AAC-LC にする口。iOS は起動のとき setNativeAac で入れる（OS の版で
+ *  分けず、いつもこの道）。Android は入れない（今のまま WebCodecs の AudioEncoder） */
+export interface NativeAac {
+  available(sampleRate: number, channels: number): Promise<boolean>;
+  /** PCM（s16le・インターリーブ）→ 塊・頭の情報・前置きのサンプルの数。符号にできなければ null */
+  encode(pcm: Int16Array, sampleRate: number, channels: number): Promise<{ asc: Uint8Array; packets: Uint8Array[]; priming: number } | null>;
+}
+let nativeAac: NativeAac | null = null;
+export function setNativeAac(n: NativeAac | null): void {
+  nativeAac = n;
+  capsCache = null;
+}
+/** ★V231: Apple の AAC-LC の符号器が頭に入れる前置き（符号器が数を言わないときに使う。AAC-LC で 2,112 サンプル） */
+export const APPLE_AAC_PRIMING = 2112;
+/** ★V231（作者の決定 2026-11-19＝Apple の読み手でぴったり）: 前置きは落とさず、編集リストも書かない。Apple の読み手（写真・QuickTime・
+ *  AVFoundation）は、編集リストの無い MP4 の AAC に 2,112 の前置きがあるとみなして頭を捨てる＝ぴったり合う（シミュレーターの MP4 を
+ *  AVFoundation で読んで確かめた）。編集リストを読まず前置きも捨てない読み手では、音が前置きのぶん（約 44ms）遅れる（IO5 の「1 フレーム以内」
+ *  を外れる＝作者が選んだ）。編集リストは Apple の読み手が前置きに上乗せして捨てるので使わない（V231 の報告 §0 の 1）。
+ *  戻り: 書く塊の数（音の長さ＋前置きを覆う数＝Apple の読み手が前置きを捨てたあとに、音の長さが尺に届く） */
+export function nativeAacPackets(audioFrames: number, priming: number, available: number, block = 1024): number {
+  const lead = priming > 0 ? priming : APPLE_AAC_PRIMING;
+  return Math.max(0, Math.min(available, Math.ceil((audioFrames + lead) / block)));
+}
+
 let capsCache: Mp4Caps | null = null;
 /** 書き出しの前に倍率ごとの H.264 と AAC を確かめる。その起動の間は控える（OS の更新で変わるので、次の起動では確かめ直す） */
 export async function probeMp4Caps(api: CodecApi = browserCodecApi, opts: { fresh?: boolean } = {}): Promise<Mp4Caps> {
   if (capsCache && !opts.fresh && api === browserCodecApi) return capsCache;
   const scales: Mp4Scale[] = [];
   for (const s of MP4_SCALES) if (await api.videoSupported(videoConfigFor(s, 12))) scales.push(s);
-  const aac = await api.audioSupported(audioConfigFor(48000, 2));
+  const aac = nativeAac && api === browserCodecApi ? await nativeAac.available(48000, 2) : await api.audioSupported(audioConfigFor(48000, 2));
   const caps: Mp4Caps = { scales, aac, aacRate: 48000, aacChannels: 2 };
   if (api === browserCodecApi) capsCache = caps;
   return caps;
@@ -164,6 +188,8 @@ export interface Mp4Options {
   onProgress: (done: number, total: number, phase: ExportPhase) => void;
   /** 試しの口: 判定を差し替える（IO6） */
   codecApi?: CodecApi;
+  /** ★V231 試しの口: ネイティブの AAC を差し替える（undefined なら setNativeAac で入れたもの・null なら使わない） */
+  nativeAac?: NativeAac | null;
 }
 
 /** ★モバイルの MP4。成功で全体の大きさ（バイト）を返す。やめた・失敗は Mp4Error を投げる（書きかけの後片付けは呼ぶ側＝一時ファイルの口） */
@@ -175,7 +201,9 @@ export async function exportMp4WebCodecs(src: FrameSource, o: Mp4Options, sink: 
   const tl = mp4Timeline(src.count, src.fps, loops, o.audio ?? null);
   const wav = tl.audio ? parseWav16(tl.audio.wav) : null;
   if (wav && !caps.aac) throw new Mp4Error("noAac");
-  if (wav && !(await (o.codecApi ?? browserCodecApi).audioSupported(audioConfigFor(wav.rate, wav.channels)))) throw new Mp4Error("noAac", `${wav.rate}/${wav.channels}`);
+  const nat = o.nativeAac !== undefined ? o.nativeAac : o.codecApi ? null : nativeAac;
+  if (wav && nat && !(await nat.available(wav.rate, wav.channels))) throw new Mp4Error("noAac", `native ${wav.rate}/${wav.channels}`);
+  if (wav && !nat && !(await (o.codecApi ?? browserCodecApi).audioSupported(audioConfigFor(wav.rate, wav.channels)))) throw new Mp4Error("noAac", `${wav.rate}/${wav.channels}`);
   const audioFrames = wav ? Math.min(wav.frames, Math.round(tl.durationSec * wav.rate)) : 0;
   const AUDIO_BLOCK = 1024;
   const expectedAudioChunks = wav ? Math.ceil(audioFrames / AUDIO_BLOCK) + 16 : 0;
@@ -229,7 +257,7 @@ export async function exportMp4WebCodecs(src: FrameSource, o: Mp4Options, sink: 
   });
   venc.configure(videoConfigFor(scale, src.fps));
   let aenc: AudioEncoder | null = null;
-  if (wav) {
+  if (wav && !nat) {
     aenc = new AudioEncoder({
       output: (chunk, meta) => {
         try {
@@ -264,6 +292,22 @@ export async function exportMp4WebCodecs(src: FrameSource, o: Mp4Options, sink: 
   try {
     const steps = tl.frames + (wav ? 1 : 0) + 1;
     o.onProgress(0, steps, "encoderInit");
+    // ★V231 (iOS): 音はネイティブで符号にして、塊をそのまま渡す。前置きは落とさず、編集リストも書かない（Apple の読み手が前置きを捨てる・
+    //  作者の決定 2026-11-19・A-160）。書く塊の数は音の長さ＋前置きを覆う数まで（nativeAacPackets）
+    if (wav && nat) {
+      if (broken()) fail();
+      const r = await nat.encode(wav.pcm.subarray(0, audioFrames * wav.channels), wav.rate, wav.channels);
+      if (!r || r.packets.length === 0) {
+        closeAll();
+        throw new Mp4Error("noAac", "native");
+      }
+      // 前置きは落とさない（Apple の読み手が捨てる）・塊は頭から
+      const keep = r.packets.slice(0, nativeAacPackets(audioFrames, r.priming, r.packets.length, AUDIO_BLOCK));
+      const dur = (AUDIO_BLOCK * 1e6) / wav.rate;
+      const meta = { decoderConfig: { codec: AAC_CODEC, sampleRate: wav.rate, numberOfChannels: wav.channels, description: r.asc } };
+      keep.forEach((p, k) => muxer.addAudioChunkRaw(p, "key", Math.round(k * dur), Math.round(dur), k === 0 ? meta : undefined));
+      o.onProgress(1, steps, "frameWrite");
+    }
     // 音は先に全部渡す（短い・mux は映像と音を時刻で並べる）
     if (wav && aenc) {
       for (let at = 0; at < audioFrames; at += AUDIO_BLOCK) {

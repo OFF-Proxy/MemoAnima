@@ -34,6 +34,9 @@ export const INPUT_TUNING = {
   tapMs: 250,
   /** ★V231 (A-156): タップ: 最初の指から最後の指が触れるまで */
   tapSpreadMs: 150,
+  /** ★V234 (A-156): この数より多くない指で触れている間だけ、拡大・移動に入る（3 本以上が同時に触れた接触は、離すまで入らない）。
+   *  戻し方: Infinity にする（決まりを外す） */
+  zoomMaxFingers: 2,
   /** タップ: どの指の動きもこの中（pt＝画面の座標） */
   tapSlopPt: 10,
   /** 長押しのスポイト: 動きがこの中のまま設定の時間がたつ（pt） */
@@ -269,6 +272,10 @@ interface Gesture {
   moved: boolean;
   /** ★V231 (A-156): 絵を動かし始めた（どれかの指が 10pt を超えて動いた）。それまでは絵も倍率の札も変えない */
   engaged: boolean;
+  /** ★V234 (A-156): 同時に触れていた指の数の最大（zoomMaxFingers を超えたら、離すまで拡大・移動に入らない） */
+  peak: number;
+  /** ★V234 (A-156): 途中で pointercancel が来た（OS が接触を取った）＝その接触は拡大もタップもしない */
+  cancelled: boolean;
   startCenter: { x: number; y: number };
   startDist: number;
   startAngle: number;
@@ -385,7 +392,14 @@ export class InputRouter {
   handle(e: RawPointerEvent): Routed {
     // ★V220（独立レビューの指摘）: 出来事の座標を先に動きへ入れてから時計を進める（長押しの期限に来た出来事が遠くへ動いていたら、
     //  スポイトにしない）。離す出来事の座標も入れる（離す瞬間だけに来た動きでタップにしない）
-    const known = this.contacts.get(e.pointerId);
+    let known = this.contacts.get(e.pointerId);
+    // ★V234 (A-163): 離した知らせが来なかったペンに、浮いている動き（ボタンを押していない）が来た＝もう触れていない。
+    //  前の線は最後に触れていた点で確定し（浮いた動きを線の続きにしない）、この動きはホバーとして扱う
+    if (known && known.kind === "pen" && e.type === "pointermove" && e.buttons === 0 && contactKind(e) === "pen") {
+      this.takeAway(known);
+      this.penUpAt = e.timeStamp;
+      known = undefined;
+    }
     if (known && (e.type === "pointermove" || e.type === "pointerup")) this.track(known, e);
     this.runTimers(e.timeStamp);
     switch (e.type) {
@@ -561,6 +575,7 @@ export class InputRouter {
       if (!g.ids.includes(c.id)) g.ids.push(c.id);
       g.joined++;
       g.lastDownT = e.timeStamp;
+      g.peak = Math.max(g.peak, this.liveGestureContacts(g).length);
       return "consumed";
     }
     const others = [...this.contacts.values()].filter((o) => o.id !== c.id && (o.role === "pending" || o.role === "idle"));
@@ -648,6 +663,8 @@ export class InputRouter {
       lastDownT: Math.max(...cs.map((c) => c.t0)),
       moved: false,
       engaged: false,
+      peak: cs.length,
+      cancelled: false,
       startCenter: { x: 0, y: 0 },
       startDist: 1,
       startAngle: 0,
@@ -667,6 +684,8 @@ export class InputRouter {
     const live = this.liveGestureContacts(g);
     if (!live.some((c) => c.moved > INPUT_TUNING.tapSlopPt)) return;
     g.moved = true;
+    // ★V234 (A-156): 3 本以上が同時に触れた接触・OS が取った接触は、離すまで拡大・移動に入らない（3 本以上で拡大する操作は無い）
+    if (g.cancelled || g.peak > INPUT_TUNING.zoomMaxFingers) return;
     if (live.length < 2) return;
     const [a, b] = live;
     g.engaged = true;
@@ -836,6 +855,8 @@ export class InputRouter {
         // 離す出来事だけに来た動きもタップの外（絵は離す前の形のまま）
         if (g && !takenAway && c.moved > INPUT_TUNING.tapSlopPt) g.moved = true;
         if (g && g.engaged && !takenAway) g.last = this.gestureAt(g);
+        // ★V234 (A-156): OS が取った（iPadOS の 4・5 本の指のジェスチャーなど）＝その接触は拡大もタップもしない（動かしていたら戻す）
+        if (g && e.type === "pointercancel") this.cancelGesture(g);
         this.gestureFingerUp(c, takenAway, e.timeStamp);
         break;
       }
@@ -863,6 +884,15 @@ export class InputRouter {
     this.sink.strokeEnd(end);
     this.strokeId = null;
     this.setDrawing(false);
+  }
+
+  /** ★V234 (A-156): pointercancel が来たジェスチャー。動かしていたら動く前に戻し、そのあとは離すまで動かさない・タップにしない */
+  private cancelGesture(g: Gesture): void {
+    g.cancelled = true;
+    g.moved = true;
+    if (!g.engaged) return;
+    g.engaged = false;
+    this.view.gesture({ ...(g.last ?? this.gestureAt(g)), phase: "revert" });
   }
 
   private gestureFingerUp(c: Contact, takenAway: boolean, t: number) {

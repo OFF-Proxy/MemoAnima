@@ -18,6 +18,75 @@
   "bundle": {
     "iOS": {
       "minimumSystemVersion": "18.2"
-    }
+    },
+    "fileAssociations": [
+      {
+        "ext": [
+          "memoanima"
+        ],
+        "name": "MemoAnima Project",
+        "role": "Editor",
+        "rank": "Owner",
+        "contentTypes": [
+          "com.arcana.memoanima.project"
+        ],
+        "exportedType": {
+          "identifier": "com.arcana.memoanima.project",
+          "conformsTo": [
+            "public.data"
+          ]
+        }
+      },
+      {
+        "ext": [
+          "animemo"
+        ],
+        "name": "MemoAnima Project (old)",
+        "role": "Editor",
+        "rank": "Owner",
+        "contentTypes": [
+          "com.arcana.memoanima.project-old"
+        ],
+        "exportedType": {
+          "identifier": "com.arcana.memoanima.project-old",
+          "conformsTo": [
+            "public.data"
+          ]
+        }
+      },
+      {
+        "ext": [
+          "kwz"
+        ],
+        "name": "KWZ animation",
+        "role": "Viewer",
+        "rank": "Default",
+        "contentTypes": [
+          "com.arcana.memoanima.kwz"
+        ]
+      },
+      {
+        "ext": [
+          "ppm"
+        ],
+        "name": "PPM animation",
+        "role": "Viewer",
+        "rank": "Default",
+        "contentTypes": [
+          "com.arcana.memoanima.ppm"
+        ]
+      },
+      {
+        "ext": [
+          "zip"
+        ],
+        "name": "ZIP archive",
+        "role": "Viewer",
+        "rank": "Alternate",
+        "contentTypes": [
+          "public.zip-archive"
+        ]
+      }
+    ]
   }
 }

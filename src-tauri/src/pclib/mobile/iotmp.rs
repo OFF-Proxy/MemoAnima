@@ -37,7 +37,8 @@ pub const OUT_MAX: u64 = 16 * 1024 * 1024 * 1024;
 /// 1 回の書き込み・読み出しの上限（Android の base64 の塊と同じ 4MiB）
 pub const PIECE_MAX: usize = 4 * 1024 * 1024;
 /// 書き出しの拡張子（決まったものだけ）
-pub const OUT_EXTS: &[&str] = &["mp4", "gif", "png", "zip", "jpg", "memoanima", "animemo"];
+/// ★V231 (iOS): "pcm" は音を符号器（ネイティブの AAC）へ渡す書きかけだけに使う（終えて渡すことはしない）
+pub const OUT_EXTS: &[&str] = &["mp4", "gif", "png", "zip", "jpg", "memoanima", "animemo", "pcm"];
 
 /// 一時の場所
 #[derive(Clone, Debug)]
@@ -177,6 +178,20 @@ pub fn out_finish(io: &IoDirs, tag: &str, name: &str) -> Result<u64, Refusal> {
     let to = td.join(out_file_name(name, &ext));
     place_noreplace(&part, &to).map_err(|e| io_refusal(&e))?;
     Ok(size)
+}
+
+/// ★V231 (iOS): 書きかけのファイル（`out/<名札>/data.part`）。PCM を符号器へ渡すときだけ（ext が pcm のもの）
+pub fn out_pcm_part(io: &IoDirs, tag: &str) -> Result<PathBuf, Refusal> {
+    let td = tag_dir(&io.out(), tag)?;
+    if fs::read_to_string(td.join("ext")).map_err(|e| io_refusal(&e))? != "pcm" {
+        return Err(Refusal(code::BAD_REQUEST));
+    }
+    let part = td.join("data.part");
+    refuse_link(&part)?;
+    if !part.is_file() {
+        return Err(Refusal(code::TARGET_MISSING));
+    }
+    Ok(part)
 }
 
 /// やめる（`out/<名札>/` ごと消す。無ければ何もしない）
@@ -378,6 +393,89 @@ pub fn in_put(io: &IoDirs, name: &str, bytes: &[u8], recv: bool) -> Result<Strin
         fs::write(td.join("recv"), b"").map_err(|e| io_refusal(&e))?;
     }
     Ok(tag)
+}
+
+/// ★V231 (iOS): 名札のフォルダを作り、`fill` に `data` の一時の名前（data.tmp）を渡して中身を書かせ、`data` に名前を変えて置く。
+/// `recv` なら受け取りの印も（印は最後＝取り出す側は書き終えたものだけを見る）。途中で失敗したら名札のフォルダごと消す
+pub fn in_put_with(io: &IoDirs, name: &str, recv: bool, fill: impl FnOnce(&Path) -> Result<(), Refusal>) -> Result<InItem, Refusal> {
+    let base = io.inbox();
+    safe_base(&base)?;
+    fs::create_dir_all(&base).map_err(|e| io_refusal(&e))?;
+    safe_base(&base)?;
+    let tag = new_tag();
+    let td = base.join(&tag);
+    fs::create_dir(&td).map_err(|e| io_refusal(&e))?;
+    let r = (|| {
+        let tmp = td.join("data.tmp");
+        fill(&tmp)?;
+        refuse_link(&tmp)?;
+        // ★V232: 書ける形で開いて書き切る（Windows の FlushFileBuffers は読むだけの開き方を断る＝試験が Windows で赤だった）
+        let f = fs::OpenOptions::new().read(true).write(true).open(&tmp).map_err(|e| io_refusal(&e))?;
+        f.sync_all().map_err(|e| io_refusal(&e))?;
+        let size = f.metadata().map_err(|e| io_refusal(&e))?.len();
+        drop(f);
+        fs::rename(&tmp, td.join("data")).map_err(|e| io_refusal(&e))?;
+        let meta = InItem { tag: tag.clone(), name: name.to_string(), size };
+        fs::write(td.join("meta.json"), serde_json::to_vec(&meta).unwrap_or_default()).map_err(|e| io_refusal(&e))?;
+        if recv {
+            fs::write(td.join("recv"), b"").map_err(|e| io_refusal(&e))?;
+        }
+        Ok(meta)
+    })();
+    if r.is_err() {
+        let _ = fs::remove_dir_all(&td);
+    }
+    r
+}
+
+/// ★V231 (iOS): ネイティブが一時の場所の外（アプリの tmp）に写した物を、門番（作品の 512MiB＝一番大きい門番。種類ごとの門番は見分けるときと
+/// 取り込むとき）を通して `in/<名札>/data` へ写す。元（src）は消さない（呼んだ側が消す）。リンクは断る
+pub fn in_put_file(io: &IoDirs, name: &str, src: &Path, recv: bool) -> Result<InItem, Refusal> {
+    refuse_link(src)?;
+    let m = fs::metadata(src).map_err(|e| io_refusal(&e))?;
+    if !m.is_file() {
+        return Err(Refusal(code::TARGET_MISSING));
+    }
+    if m.len() > WORK_MAX {
+        return Err(Refusal(code::TOO_LARGE));
+    }
+    in_put_with(io, name, recv, |tmp| {
+        // ★V232: 写している途中でも門番を見る（写している間に大きくなる物・大きさを先に読めない物）
+        copy_bounded(src, tmp, WORK_MAX)?;
+        Ok(())
+    })
+}
+
+/// ★V232: src を dst へ写す。`max` バイトを超えたら写している途中で止めて dst を消し、TOO_LARGE を返す。元は消さない。
+/// 戻りは写したバイト数
+pub fn copy_bounded(src: &Path, dst: &Path, max: u64) -> Result<u64, Refusal> {
+    use std::io::{Read, Write};
+    // ★V232（2 回目のレビュー）: 消してよいのは自分で作った dst だけ（作れなかった＝前からあるものは消さない）
+    let mut created = false;
+    let r = (|| {
+        let mut input = File::open(src).map_err(|e| io_refusal(&e))?;
+        let mut out = fs::OpenOptions::new().write(true).create_new(true).open(dst).map_err(|e| io_refusal(&e))?;
+        created = true;
+        let mut buf = vec![0u8; 1 << 20];
+        let mut n: u64 = 0;
+        loop {
+            let k = input.read(&mut buf).map_err(|e| io_refusal(&e))?;
+            if k == 0 {
+                break;
+            }
+            n += k as u64;
+            if n > max {
+                return Err(Refusal(code::TOO_LARGE));
+            }
+            out.write_all(&buf[..k]).map_err(|e| io_refusal(&e))?;
+        }
+        out.flush().map_err(|e| io_refusal(&e))?;
+        Ok(n)
+    })();
+    if r.is_err() && created {
+        let _ = fs::remove_file(dst);
+    }
+    r
 }
 
 /// ★受け取った物（印 `recv` のあるもの）を取り出す。印を `taken` へ名前を変えたものだけを返す＝1 回の受け取りは 1 回だけ

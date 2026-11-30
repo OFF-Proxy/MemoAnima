@@ -74,6 +74,19 @@ export interface LibraryNote {
   size: number;
   sortedAt: number;
 }
+/** ★V231 (iOS): 共有を押したボタンの位置（WebView の CSS の px・getBoundingClientRect の値） */
+export interface Anchor {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+/** ★V231 (iOS): ネイティブで符号にした音（AAC-LC の塊・頭の情報・前置きのサンプルの数） */
+export interface NativeAacResult {
+  asc: Uint8Array;
+  packets: Uint8Array[];
+  priming: number;
+}
 /** 選ぶもの（kind） */
 export type PickKind = "works" | "image" | "audio" | "photo";
 
@@ -128,8 +141,9 @@ export interface IoPort {
   beginOut(ext: string, name: string): Promise<OutFile>;
   /** ライブラリの作品を一時の場所へ写す（.memoanima を渡す）。名札を返す */
   outWork(album: string, name: string): Promise<string>;
-  /** 共有（Android）。共有を開けたら "shared"（共有したかは Android では分からない） */
-  share(tag: string): Promise<"shared" | "failed">;
+  /** 共有。Android は開けたら "shared"（共有したかは Android では分からない）。★V231: iOS は押したボタン（anchor）から吹き出しで・
+   *  やめたら "cancelled" */
+  share(tag: string, anchor?: Anchor): Promise<"shared" | "cancelled" | "failed">;
   /** 保存（Android の ACTION_CREATE_DOCUMENT）。"saved"・"cancelled"・"failed" */
   saveAs(tag: string): Promise<"saved" | "cancelled" | "failed">;
   /** 選ぶ（Android の ACTION_OPEN_DOCUMENT・PickVisualMedia）。やめたら [] */
@@ -145,6 +159,30 @@ export interface IoPort {
   exportAllStatus(job: string): Promise<ExportAllStatus>;
   exportAllCancel(job: string): Promise<void>;
   libraryNotes(): Promise<LibraryNote[]>;
+  /** ★V231 (iOS・Q-1＝B): ネイティブの AAC を使えるか（Android とデスクトップは false） */
+  aacAvailable(sampleRate: number, channels: number): Promise<boolean>;
+  /** ★V231 (iOS): PCM（s16le・インターリーブ）をネイティブで AAC-LC にする。符号にできなければ null（呼ぶ側は「音つきは作れない」） */
+  aacEncode(pcm: Int16Array, sampleRate: number, channels: number): Promise<NativeAacResult | null>;
+}
+
+/** 「4 バイトの長さ（LE）＋中身」の並びを塊に分ける（ネイティブの AAC の出力）。壊れていれば null */
+export function splitLengthPrefixed(b: Uint8Array): Uint8Array[] | null {
+  const out: Uint8Array[] = [];
+  let at = 0;
+  while (at < b.length) {
+    if (at + 4 > b.length) return null;
+    const n = b[at] | (b[at + 1] << 8) | (b[at + 2] << 16) | (b[at + 3] << 24);
+    at += 4;
+    if (n < 0 || at + n > b.length) return null;
+    out.push(b.subarray(at, at + n));
+    at += n;
+  }
+  return out;
+}
+function unhex(h: string): Uint8Array {
+  const out = new Uint8Array(h.length >> 1);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(h.slice(i * 2, i * 2 + 2), 16);
+  return out;
 }
 
 /** ★出し入れの口。`platform` は書き出しの塊の送り方（Android は base64・iOS は生のボディ） */
@@ -159,6 +197,16 @@ export function makeIoPort(invoke: InvokeLike, platform: "android" | "ios"): IoP
         reject(e);
       });
     });
+  };
+  const readAll = async (tag: string, size: number): Promise<Uint8Array> => {
+    const out = new Uint8Array(size);
+    for (let offset = 0; offset < size; offset += IO_PIECE) {
+      const len = Math.min(IO_PIECE, size - offset);
+      const b = asBytes(await call<ArrayBuffer>(invoke("mobile_in_read", { args: { tag, offset, len } })));
+      if (b.length !== len) throw new IoRefusal("io");
+      out.set(b, offset);
+    }
+    return out;
   };
   return {
     cleanup: (startup) => call<Cleaned>(invoke("mobile_io_cleanup", { args: { startup } })),
@@ -178,27 +226,46 @@ export function makeIoPort(invoke: InvokeLike, platform: "android" | "ios"): IoP
       };
     },
     outWork: (album, name) => call<string>(invoke("mobile_out_work", { args: { album, name } })),
-    share: (tag) => native<"shared" | "failed">((req) => invoke("mobile_out_share", { args: { tag, req } })),
+    share: (tag, anchor) =>
+      platform === "ios" && anchor
+        ? native<"shared" | "cancelled" | "failed">((req) => invoke("mobile_out_share_at", { args: { tag, req, x: Math.max(0, anchor.x), y: Math.max(0, anchor.y), w: Math.max(0, anchor.w), h: Math.max(0, anchor.h) } }))
+        : native<"shared" | "cancelled" | "failed">((req) => invoke("mobile_out_share", { args: { tag, req } })),
     saveAs: (tag) => native<"saved" | "cancelled" | "failed">((req) => invoke("mobile_out_save", { args: { tag, req } })),
     pick: (kind, multiple) => native<InItem[]>((req) => invoke("mobile_in_pick", { args: { kind, multiple, req } })),
     received: () => call<InItem[]>(invoke("mobile_in_received")),
     sniff: (tag) => call<Sniffed>(invoke("mobile_in_sniff", { args: { tag } })),
     importTo: (tag, album, fallback) => call<ImportOutcome>(invoke("mobile_in_import", { args: { tag, album, fallback } })),
-    readAll: async (tag, size) => {
-      const out = new Uint8Array(size);
-      for (let offset = 0; offset < size; offset += IO_PIECE) {
-        const len = Math.min(IO_PIECE, size - offset);
-        const b = asBytes(await call<ArrayBuffer>(invoke("mobile_in_read", { args: { tag, offset, len } })));
-        if (b.length !== len) throw new IoRefusal("io");
-        out.set(b, offset);
-      }
-      return out;
-    },
+    readAll,
     discard: async (tag) => void (await call<null>(invoke("mobile_in_discard", { args: { tag } }))),
     exportAllBegin: (name) => call<string>(invoke("mobile_export_all_begin", { args: { name } })),
     exportAllStatus: (job) => call<ExportAllStatus>(invoke("mobile_export_all_status", { args: { job } })),
     exportAllCancel: async (job) => void (await call<null>(invoke("mobile_export_all_cancel", { args: { job } }))),
     libraryNotes: () => call<LibraryNote[]>(invoke("mobile_library_notes")),
+    aacAvailable: async (sampleRate, channels) => (platform === "ios" ? (await call<boolean>(invoke("mobile_aac_available", { args: { sampleRate, channels } }))) === true : false),
+    aacEncode: async (pcm, sampleRate, channels) => {
+      if (platform !== "ios") return null;
+      // PCM は一時の場所へ 4MiB 以下の塊で（生のボディ）。ネイティブが読んで符号にし、塊の並びを一時の場所に置く
+      const tag = await call<string>(invoke("mobile_out_begin", { args: { ext: "pcm" } }));
+      const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+      try {
+        for (let off = 0; off < bytes.length; off += IO_PIECE) {
+          const part = bytes.subarray(off, Math.min(bytes.length, off + IO_PIECE));
+          await call<null>(invoke("mobile_out_write_raw", packRawBody({ tag, position: off }, [part])));
+        }
+      } catch (e) {
+        await call<null>(invoke("mobile_out_abort", { args: { tag } })).catch(() => undefined);
+        throw e;
+      }
+      const r = await native<{ tag: string; size: number; packets: number; priming: number; asc: string } | string>((req) => invoke("mobile_aac_encode", { args: { tag, sampleRate, channels, req } }));
+      if (typeof r === "string" || !r || typeof r.tag !== "string") return null;
+      try {
+        const packets = splitLengthPrefixed(await readAll(r.tag, r.size));
+        if (!packets || packets.length !== r.packets) return null;
+        return { asc: unhex(r.asc), packets, priming: r.priming };
+      } finally {
+        await call<null>(invoke("mobile_in_discard", { args: { tag: r.tag } })).catch(() => undefined);
+      }
+    },
   };
 }
 

@@ -132,6 +132,10 @@ mod tests {
                     "InReadArgs" => rt::<InReadArgs>(sample),
                     "ExportAllArgs" => rt::<ExportAllArgs>(sample),
                     "JobArgs" => rt::<JobArgs>(sample),
+                    // V231: iOS の共有を押したボタンから・ネイティブの AAC
+                    "OutShareAtArgs" => rt::<OutShareAtArgs>(sample),
+                    "AacProbeArgs" => rt::<AacProbeArgs>(sample),
+                    "AacEncodeArgs" => rt::<AacEncodeArgs>(sample),
                     t => panic!("知らない型 {t}"),
                 };
                 assert_eq!(got.unwrap_or_else(|e| panic!("{name} の見本が型に通らない: {e}")), keys(sample), "{name} の引数の欄");
@@ -203,6 +207,9 @@ mod tests {
                     "InReadArgs" => rt::<InReadArgs>(&bad).is_ok(),
                     "ExportAllArgs" => rt::<ExportAllArgs>(&bad).is_ok(),
                     "JobArgs" => rt::<JobArgs>(&bad).is_ok(),
+                    "OutShareAtArgs" => rt::<OutShareAtArgs>(&bad).is_ok(),
+                    "AacProbeArgs" => rt::<AacProbeArgs>(&bad).is_ok(),
+                    "AacEncodeArgs" => rt::<AacEncodeArgs>(&bad).is_ok(),
                     _ => rt::<SessionGenArgs>(&bad).is_ok(),
                 };
                 assert!(!ok, "{name} が知らない欄を受けた");

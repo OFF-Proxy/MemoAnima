@@ -21,6 +21,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { readEditorSource } from "./editorSource";
+// ★V233 (A-173 の 1): V229 で書き出しの部品を exportCore.ts へ分けた（名指し V229_NEW）。§5 の exporter.ts の字の検査は、分けた先をつないだ今の字でも見る
+import { V229_NEW } from "./v229_named.ts";
 import {
   snapshotBytes,
   saveSnapshotPlan,
@@ -351,6 +353,10 @@ function wakeSites(src: string): { fn: string; prepare: boolean }[] {
   const fsrc = read("src/editor/frameSource.ts");
   const exp = read("src/editor/exporter.ts");
   const mainTs = read("src/main.ts");
+  // ★V233 (A-173 の 1): V229 で分けた先（名指しの exportCore.ts）をつないだ今の字（無ければ null＝今の exporter.ts だけで見る＝赤のまま）。
+  //  どちらかで通れば通す。外した字（写しの古い字）ではなく生きているコードを見る＝今後 exportCore.ts の中を戻しても赤になる
+  const exp229 = V229_NEW.includes("src/editor/exportCore.ts") && fs.existsSync(path.join(root, "src/editor/exportCore.ts")) ? `${exp}\n${read("src/editor/exportCore.ts")}` : null;
+  const expOk = (f: (e: string) => boolean) => f(exp) || (exp229 != null && f(exp229));
   check("5 ★getFrameRgba は Promise を返す型（同期版を残さない）", /getFrameRgba\(i: number\): Promise<Uint8ClampedArray>;/.test(fsrc) && !/getFrameRgba\(i: number\): Uint8ClampedArray/.test(fsrc));
   check("5 exporter.ts に同期の getFrameRgba 定義が残っていない", !/getFrameRgba\(i: number\): Uint8ClampedArray/.test(exp));
   // ★呼ぶ側は全部 await。**src/ と scripts/ の全ファイル**を走査する（独立レビューの指摘・低: exporter.ts だけ見ていて、
@@ -389,12 +395,12 @@ function wakeSites(src: string): { fn: string; prepare: boolean }[] {
     }
   }
   check("5 ★src/ と scripts/ の呼び出しは全部 await（取りこぼし無し）", calls >= 8 && leaks.length === 0, `${leaks.length} 件 / 全 ${calls}: ${leaks.slice(0, 4).join(" | ")}`);
-  check("5 collectGifPalette は async（main.ts も await）", /export async function collectGifPalette/.test(exp) && /await collectGifPalette\(src, whiteBg\)/.test(mainTs));
+  check("5 collectGifPalette は async（main.ts も await）", expOk((e) => /export async function collectGifPalette/.test(e)) && /await collectGifPalette\(src, whiteBg\)/.test(mainTs));
   // 独立レビューの指摘（中）: GIF の二重走査を省く（見積りのパレットを渡す）
-  check("5 ★GIF は見積りのパレットを書き出しへ渡す（二重走査しない）", /gifPalette\?: number\[\] \| null;/.test(exp) && /o\.gifPalette !== undefined \? o\.gifPalette : await collectGifPalette\(src, o\.whiteBg\)/.test(exp) && /gifPalette: format === "gif" \? gifPal : undefined,/.test(mainTs));
+  check("5 ★GIF は見積りのパレットを書き出しへ渡す（二重走査しない）", expOk((e) => /gifPalette\?: number\[\] \| null;/.test(e) && /o\.gifPalette !== undefined \? o\.gifPalette : await collectGifPalette\(src, o\.whiteBg\)/.test(e)) && /gifPalette: format === "gif" \? gifPal : undefined,/.test(mainTs));
   // 独立レビューの指摘（低）: MP4 のループ境界でも先回りが効く（回り込み）
   check("5 先回りは末尾から先頭へ回り込む（MP4 ループ）", /p\.frames\[\(i \+ k\) % n\]/.test(fsrc));
-  check("5 exportGif は Promise executor の同期ループを async 関数に組み替えた", /export async function exportGif\(/.test(exp) && !/return new Promise\(\(resolve, reject\) => \{\s*\n\s*const scaler = new FrameScaler/.test(exp));
+  check("5 exportGif は Promise executor の同期ループを async 関数に組み替えた", expOk((e) => /export async function exportGif\(/.test(e) && !/return new Promise\(\(resolve, reject\) => \{\s*\n\s*const scaler = new FrameScaler/.test(e)));
   check("5 withRange は供給元の Promise をそのまま通す", /getFrameRgba: \(i\) => src\.getFrameRgba\(lo \+ i\)/.test(fsrc));
   // 供給元: 読む直前に起こす・自分が起こしたコマだけ眠らせ直す
   check("5 ★読む直前に起こす（read）", /wakeFrame\(p, f, "read"\)/.test(fsrc));

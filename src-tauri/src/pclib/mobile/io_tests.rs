@@ -802,3 +802,329 @@ fn stale_name_cache_never_overwrites_existing_file() {
     assert_eq!(p.name, "同じ (2).memoanima");
     assert_eq!(fs::read(a.join("同じ.memoanima")).unwrap(), b"ORIGINAL");
 }
+
+// =====================================================================================
+// V231 (M-4・iOS): ネイティブとのつなぎの決まり（ios_io.rs）と、ネイティブが写した物を一時の場所へ置く口（in_put_file・in_put_with）
+// =====================================================================================
+
+#[test]
+fn v231_take_json_copies_into_inbox_and_returns_tags_only() {
+    let t = T::new("v231take");
+    let src_dir = t.base.join("pick");
+    fs::create_dir_all(&src_dir).unwrap();
+    let a = src_dir.join("0");
+    fs::write(&a, b"PARA0123456789").unwrap();
+    let json = serde_json::json!([{ "path": a.to_string_lossy(), "name": "見本.ppm" }, { "path": src_dir.join("nai").to_string_lossy(), "name": "x" }]).to_string();
+    let out = super::ios_io::take_json(&t.io, &json, false);
+    let items: Vec<mio::InItem> = serde_json::from_str(&out).unwrap();
+    assert_eq!(items.len(), 1, "読めない物は入れない");
+    assert_eq!(items[0].name, "見本.ppm");
+    assert_eq!(items[0].size, 14);
+    assert!(!out.contains(&*src_dir.to_string_lossy()), "パスを返さない");
+    assert_eq!(fs::read(t.io.inbox().join(&items[0].tag).join("data")).unwrap(), b"PARA0123456789");
+    // 選んだ物は受け取りではない（受け取りの一覧に出ない）・元は消さない（呼んだ側が消す）
+    assert!(mio::in_take_received(&t.io).unwrap().is_empty());
+    assert!(a.exists());
+    // 壊れた JSON は空
+    assert_eq!(super::ios_io::take_json(&t.io, "{", false), "[]");
+}
+
+#[test]
+fn v231_in_put_file_received_once_and_gate() {
+    let t = T::new("v231recv");
+    let f = t.base.join("opened.tmp");
+    fs::write(&f, b"KFH\x14abc").unwrap();
+    let it = mio::in_put_file(&t.io, "a.kwz", &f, true).unwrap();
+    let r1 = mio::in_take_received(&t.io).unwrap();
+    let r2 = mio::in_take_received(&t.io).unwrap();
+    assert_eq!(r1.len(), 1);
+    assert_eq!(r1[0].tag, it.tag);
+    assert!(r2.is_empty(), "1 回の受け取りは 1 回だけ");
+    // 門番（512MiB を超える）は写さない・名札のフォルダを残さない
+    let big = t.base.join("big.tmp");
+    let fh = fs::File::create(&big).unwrap();
+    fh.set_len(mio::WORK_MAX + 1).unwrap();
+    drop(fh);
+    let before = fs::read_dir(t.io.inbox()).unwrap().count();
+    assert_eq!(mio::in_put_file(&t.io, "big", &big, true).unwrap_err().0, code::TOO_LARGE);
+    assert_eq!(fs::read_dir(t.io.inbox()).unwrap().count(), before);
+    // 途中で失敗したら名札のフォルダごと消す
+    assert!(mio::in_put_with(&t.io, "x", false, |_| Err(super::Refusal(code::UNSUPPORTED))).is_err());
+    assert_eq!(fs::read_dir(t.io.inbox()).unwrap().count(), before);
+}
+
+#[test]
+fn v231_opened_dedup_and_asc_and_pcm_part() {
+    let d = super::ios_io::OpenedDedup::new();
+    let t0 = std::time::Instant::now();
+    assert!(d.first("file:///a", t0));
+    assert!(!d.first("file:///a", t0 + Duration::from_secs(1)), "同じ URL が 5 秒の中で 2 回来たら 2 回目は捨てる");
+    assert!(d.first("file:///b", t0 + Duration::from_secs(1)));
+    assert!(d.first("file:///a", t0 + Duration::from_secs(6)));
+    // AAC-LC の頭の情報（48kHz・2ch＝0x11 0x90／44.1kHz・1ch＝0x12 0x08）
+    assert_eq!(super::ios_io::aac_lc_asc(48000, 2), Some([0x11, 0x90]));
+    assert_eq!(super::ios_io::aac_lc_asc(44100, 1), Some([0x12, 0x08]));
+    assert_eq!(super::ios_io::aac_lc_asc(12345, 2), None);
+    assert_eq!(super::ios_io::aac_lc_asc(48000, 3), None);
+    // PCM の書きかけは ext が pcm のものだけ
+    let t = T::new("v231pcm");
+    let tag = mio::out_begin(&t.io, "pcm").unwrap();
+    mio::out_write(&t.io, &tag, 0, &[1, 2, 3, 4]).unwrap();
+    assert_eq!(fs::read(mio::out_pcm_part(&t.io, &tag).unwrap()).unwrap(), vec![1, 2, 3, 4]);
+    let mp4 = mio::out_begin(&t.io, "mp4").unwrap();
+    assert_eq!(mio::out_pcm_part(&t.io, &mp4).unwrap_err().0, code::BAD_REQUEST);
+}
+
+#[test]
+fn v231_os_inbox_copy_only_inside_documents_inbox() {
+    use super::ios_io::is_os_inbox_copy;
+    let docs = Path::new("/app/Documents");
+    assert!(is_os_inbox_copy(Path::new("/app/Documents/Inbox/a.memoanima"), docs));
+    assert!(!is_os_inbox_copy(Path::new("/app/Documents/Inbox"), docs), "Inbox そのものは消さない");
+    assert!(!is_os_inbox_copy(Path::new("/app/Documents/アルバム/a.memoanima"), docs), "ライブラリの作品は消さない");
+    assert!(!is_os_inbox_copy(Path::new("/app/Documents/Inbox/../x.memoanima"), docs));
+    assert!(!is_os_inbox_copy(Path::new("/other/Inbox/a"), docs), "ほかのアプリの物は消さない");
+}
+
+// =====================================================================================
+// V232 部A（V231 の部B のレビューの指摘）: 写している途中の門番・書きかけを残さない・Inbox の写しはリンクを辿らずに確かめる・
+// 受け取りに失敗した URL は 2 回目を捨てない
+// =====================================================================================
+
+#[test]
+fn v232_copy_bounded_stops_while_copying() {
+    let t = T::new("v232cb");
+    fs::create_dir_all(&t.base).unwrap();
+    let src = t.base.join("src.bin");
+    fs::write(&src, vec![7u8; 100]).unwrap();
+    let dst = t.base.join("dst.bin");
+    // 門番より大きい: 写している途中で止めて、書きかけを消す（大きさを先に読めない受け取りでも同じ）
+    assert_eq!(mio::copy_bounded(&src, &dst, 50).unwrap_err().0, code::TOO_LARGE);
+    assert!(!dst.exists(), "書きかけを残さない");
+    // ちょうど門番まで: 写す
+    assert_eq!(mio::copy_bounded(&src, &dst, 100).unwrap(), 100);
+    assert_eq!(fs::read(&dst).unwrap(), vec![7u8; 100]);
+    assert!(src.exists(), "元は消さない");
+}
+
+#[test]
+fn v232_in_put_with_partial_fill_leaves_nothing() {
+    let t = T::new("v232fill");
+    fs::create_dir_all(t.io.inbox()).unwrap();
+    let before = fs::read_dir(t.io.inbox()).unwrap().count();
+    // 中身を途中まで書いてから失敗した: 名札のフォルダも受け取りの印も残さない（書きかけを書き終えた物として扱わない）
+    let r = mio::in_put_with(&t.io, "x.kwz", true, |tmp| {
+        fs::write(tmp, b"KFH\x14half").unwrap();
+        Err(super::Refusal(code::NO_SPACE))
+    });
+    assert_eq!(r.unwrap_err().0, code::NO_SPACE);
+    assert_eq!(fs::read_dir(t.io.inbox()).unwrap().count(), before);
+    assert!(mio::in_take_received(&t.io).unwrap().is_empty());
+}
+
+#[test]
+fn v232_os_inbox_copy_checks_the_disk() {
+    use super::ios_io::is_os_inbox_copy_on_disk;
+    let t = T::new("v232inbox");
+    let docs = t.base.join("Documents");
+    let inbox = docs.join("Inbox");
+    fs::create_dir_all(&inbox).unwrap();
+    let a = inbox.join("a.memoanima");
+    fs::write(&a, b"x").unwrap();
+    assert!(is_os_inbox_copy_on_disk(&a, &docs), "OS の写しは消してよい");
+    assert!(!is_os_inbox_copy_on_disk(&inbox, &docs), "Inbox そのものは消さない");
+    assert!(!is_os_inbox_copy_on_disk(&inbox.join("nai"), &docs), "無いものは消さない");
+    // Inbox の下のフォルダがほかの場所を指すリンク: その先の物（元のファイル）を消さない
+    let outside = t.base.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("orig.kwz"), b"o").unwrap();
+    let link = inbox.join("link");
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&outside, &link).is_ok();
+    #[cfg(windows)]
+    let made = {
+            let o = std::process::Command::new("cmd").arg("/C").arg("mklink").arg("/J").arg(&link).arg(&outside).output();
+            match o {
+                Ok(o) if o.status.success() => true,
+                Ok(o) => {
+                    eprintln!("mklink: {} {}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+                    false
+                }
+                Err(e) => {
+                    eprintln!("mklink: {e}");
+                    false
+                }
+            }
+        };
+    if !made {
+        // Windows で印の無いプロセスはリンクを作れないことがある（V230 の [R] と同じ事情）。この節は Mac の cargo test で見る
+        eprintln!("V232: リンクを作れない＝親がリンクの節は Mac で見る");
+        return;
+    }
+    assert!(!is_os_inbox_copy_on_disk(&link.join("orig.kwz"), &docs), "親がリンクなら消さない");
+    #[cfg(unix)]
+    {
+        let fl = inbox.join("fl.kwz");
+        std::os::unix::fs::symlink(outside.join("orig.kwz"), &fl).unwrap();
+        assert!(!is_os_inbox_copy_on_disk(&fl, &docs), "ファイルそのものがリンクなら消さない");
+    }
+    let _ = fs::remove_dir(&link);
+    assert!(outside.join("orig.kwz").exists());
+}
+
+#[test]
+fn v232_opened_dedup_forget_after_failure() {
+    let d = super::ios_io::OpenedDedup::new();
+    let t0 = std::time::Instant::now();
+    assert!(d.first("file:///a", t0));
+    // 写せなかった URL は控えから外す＝同じ受け取りがすぐもう一度来たら、捨てずに写し直す
+    d.forget("file:///a");
+    assert!(d.first("file:///a", t0 + Duration::from_secs(1)));
+}
+
+#[test]
+fn v232_receive_one_deletes_inbox_copy_only_after_success() {
+    use super::ios_io::receive_one;
+    let t = T::new("v232recv1");
+    let docs = t.base.join("Documents");
+    let inbox = docs.join("Inbox");
+    fs::create_dir_all(&inbox).unwrap();
+    let a = inbox.join("a.kwz");
+    fs::write(&a, b"KFH\x14abc").unwrap();
+    // 写せなかった（読めない・門番を超える）: OS の写しは残す・受け取りの印も名札のフォルダも残さない
+    assert!(!receive_one(&t.io, "a.kwz", Some(&a), Some(&docs), |_| -1));
+    assert!(!receive_one(&t.io, "a.kwz", Some(&a), Some(&docs), |tmp| {
+        fs::write(tmp, b"half").unwrap();
+        -2
+    }));
+    assert!(a.exists(), "写せなかったら OS の写しを消さない");
+    assert!(mio::in_take_received(&t.io).unwrap().is_empty());
+    // 写せた: 受け取りの印が 1 つ・OS の写しは消す
+    assert!(receive_one(&t.io, "a.kwz", Some(&a), Some(&docs), |tmp| mio::copy_bounded(&a, tmp, mio::WORK_MAX).map(|n| n as i64).unwrap_or(-1)));
+    assert!(!a.exists(), "写せたら OS の写しは消す");
+    assert_eq!(mio::in_take_received(&t.io).unwrap().len(), 1);
+    // Inbox の外（元のファイル）は写せても消さない
+    let orig = t.base.join("orig.kwz");
+    fs::write(&orig, b"KFH\x14abc").unwrap();
+    assert!(receive_one(&t.io, "orig.kwz", Some(&orig), Some(&docs), |tmp| mio::copy_bounded(&orig, tmp, mio::WORK_MAX).map(|n| n as i64).unwrap_or(-1)));
+    assert!(orig.exists(), "元のファイルは消さない");
+}
+
+// =====================================================================================
+// V232 (A-157): Shift_JIS の名前（2 バイト目が 0x5C の「表」「ソ」「能」…）の zip を断らない。UTF-8 の名前の \ と NUL は今までどおり断る
+// =====================================================================================
+
+#[test]
+fn v232_zip_shift_jis_name_with_5c_byte_goes_in_with_number_name() {
+    // 「表紙.kwz」を Shift_JIS で（表＝0x95 0x5C・紙＝0x8E 0x86）。UTF-8 の印なし（日本語の Windows のエクスプローラーの zip と同じ）
+    let mut z = zip_of(&[("XXXX.kwz", KWZ, false, 0, 0)]);
+    for _ in 0..2 {
+        let pos = z.windows(8).position(|w| w == b"XXXX.kwz").unwrap();
+        z[pos..pos + 4].copy_from_slice(&[0x95, 0x5C, 0x8E, 0x86]);
+    }
+    assert!(z.windows(4).any(|w| w == [0x95, 0x5C, 0x8E, 0x86]), "名前に 0x5C が入っている");
+    let t = T::new("v232sjis");
+    t.album("A");
+    let tag = mio::in_put(&t.io, "z.zip", &z, false).unwrap();
+    let r = mio::in_import(&t.d, &t.io, &tag, "A", "取り込んだ作品").unwrap();
+    assert_eq!(zipio::placed_names(&r.placed), vec!["A/取り込んだ作品 1.kwz"], "読めない名前は番号の名前で選んだアルバムへ");
+    // フォルダつき（Shift_JIS の「表/紙.kwz」）も同じ: 名前を使わないので外へ出ない
+    let mut z2 = zip_of(&[("XX/YY.kwz", KWZ, false, 0, 0)]);
+    for _ in 0..2 {
+        let pos = z2.windows(9).position(|w| w == b"XX/YY.kwz").unwrap();
+        z2[pos..pos + 2].copy_from_slice(&[0x95, 0x5C]);
+        z2[pos + 3..pos + 5].copy_from_slice(&[0x8E, 0x86]);
+    }
+    let tag2 = mio::in_put(&t.io, "z2.zip", &z2, false).unwrap();
+    let r2 = mio::in_import(&t.d, &t.io, &tag2, "A", "取り込んだ作品").unwrap();
+    assert_eq!(r2.placed.len(), 1);
+    assert_eq!(r2.placed[0].album, "A");
+}
+
+#[test]
+fn v232_zip_utf8_name_with_backslash_or_nul_is_still_refused() {
+    for (why, name) in [("backslash", "a\\x.kwz"), ("nul", "a\0x.kwz"), ("dotdot", "../x.kwz"), ("absolute", "/x.kwz"), ("drive", "C:x.kwz")] {
+        for flags in [0x0800u16, 0] {
+            let t = T::new("v232u8");
+            t.album("A");
+            let tag = mio::in_put(&t.io, "z.zip", &zip_of(&[(name, KWZ, false, flags, 0)]), false).unwrap();
+            let before = files_in(&t.d.lib);
+            assert_eq!(mio::in_import(&t.d, &t.io, &tag, "A", "x").unwrap_err().0, zipio::ZIP_UNSAFE, "{why} {flags}");
+            assert_eq!(files_in(&t.d.lib), before, "{why}");
+        }
+    }
+    // Shift_JIS の名前でも ../・絶対パス・ドライブ名は断る（2 バイト目に / . : は来ないので、これは名前の外の字）
+    let mut z = zip_of(&[("../XX.kwz", KWZ, false, 0, 0)]);
+    for _ in 0..2 {
+        let pos = z.windows(9).position(|w| w == b"../XX.kwz").unwrap();
+        z[pos + 3..pos + 5].copy_from_slice(&[0x95, 0x5C]);
+    }
+    let t = T::new("v232sjisdd");
+    t.album("A");
+    let tag = mio::in_put(&t.io, "z.zip", &z, false).unwrap();
+    assert_eq!(mio::in_import(&t.d, &t.io, &tag, "A", "x").unwrap_err().0, zipio::ZIP_UNSAFE);
+}
+
+// V232 部A（2 回目のレビュー）: Documents/Inbox そのものがリンクなら、何も消さない（リンクの先の元のファイルを消さない）・
+// copy_bounded は自分で作れなかった dst を消さない・CRC が合わない中身（長さは同じ）は取り込まない
+#[test]
+fn v232_inbox_itself_link_is_never_deleted_from() {
+    use super::ios_io::is_os_inbox_copy_on_disk;
+    let t = T::new("v232inboxlink");
+    let docs = t.base.join("Documents");
+    fs::create_dir_all(&docs).unwrap();
+    let outside = t.base.join("works");
+    fs::create_dir_all(&outside).unwrap();
+    let orig = outside.join("orig.memoanima");
+    fs::write(&orig, b"x").unwrap();
+    let inbox = docs.join("Inbox");
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&outside, &inbox).is_ok();
+    #[cfg(windows)]
+    let made = std::process::Command::new("cmd").arg("/C").arg("mklink").arg("/J").arg(&inbox).arg(&outside).output().map(|o| o.status.success()).unwrap_or(false);
+    if !made {
+        eprintln!("V232: リンクを作れない＝この節は Mac で見る");
+        return;
+    }
+    assert!(!is_os_inbox_copy_on_disk(&inbox.join("orig.memoanima"), &docs), "Inbox そのものがリンクなら消さない");
+    let _ = fs::remove_dir(&inbox);
+    assert!(orig.exists());
+}
+
+#[test]
+fn v232_copy_bounded_keeps_existing_dst_and_crc_mismatch_is_refused() {
+    let t = T::new("v232cbx");
+    fs::create_dir_all(&t.base).unwrap();
+    let src = t.base.join("s.bin");
+    fs::write(&src, b"abc").unwrap();
+    let dst = t.base.join("d.bin");
+    fs::write(&dst, b"KEEP").unwrap();
+    assert!(mio::copy_bounded(&src, &dst, 100).is_err(), "あるものには書かない");
+    assert_eq!(fs::read(&dst).unwrap(), b"KEEP", "自分で作れなかった dst は消さない");
+    // CRC: 同じ長さで中身だけ壊した作品の zip は取り込まない（何も入れない）
+    let mut z = zip_of(&[("a.kwz", KWZ, false, 0x0800, 0)]);
+    let pos = z.windows(KWZ.len()).position(|w| w == KWZ).unwrap();
+    z[pos + KWZ.len() - 1] ^= 0xFF;
+    t.album("A");
+    let tag = mio::in_put(&t.io, "z.zip", &z, false).unwrap();
+    let before = files_in(&t.d.lib);
+    assert!(mio::in_import(&t.d, &t.io, &tag, "A", "x").is_err(), "CRC が合わない中身は取り込まない");
+    assert_eq!(files_in(&t.d.lib), before);
+}
+
+#[test]
+fn v232_inbox_copy_rule_without_links() {
+    // ディスクを読まない決まり（Windows はリンクを作れない＝ここで Inbox そのものがリンクの形も見る）
+    use super::ios_io::{inbox_copy_rule, InboxFacts};
+    let p = |s: &str| Some(PathBuf::from(s));
+    let ok = InboxFacts { file_is_regular: true, inbox_is_real_dir: true, canon_inbox: p("/r/Documents/Inbox"), canon_docs: p("/r/Documents"), canon_parent: p("/r/Documents/Inbox") };
+    assert!(inbox_copy_rule(&ok), "OS の写しは消してよい");
+    assert!(!inbox_copy_rule(&InboxFacts { inbox_is_real_dir: false, ..ok_clone(&ok) }), "Inbox そのものがリンク（フォルダでない）なら消さない");
+    assert!(!inbox_copy_rule(&InboxFacts { canon_inbox: p("/r/works"), canon_parent: p("/r/works"), ..ok_clone(&ok) }), "Inbox の本当の場所が Documents/Inbox でない（リンクで外を指す）なら消さない");
+    assert!(!inbox_copy_rule(&InboxFacts { canon_parent: p("/r/works"), ..ok_clone(&ok) }), "親がリンクで外を指すなら消さない");
+    assert!(!inbox_copy_rule(&InboxFacts { file_is_regular: false, ..ok_clone(&ok) }), "ファイルそのものがリンクなら消さない");
+    assert!(!inbox_copy_rule(&InboxFacts { canon_docs: None, ..ok_clone(&ok) }), "分からなければ消さない");
+}
+fn ok_clone(f: &super::ios_io::InboxFacts) -> super::ios_io::InboxFacts {
+    super::ios_io::InboxFacts { file_is_regular: f.file_is_regular, inbox_is_real_dir: f.inbox_is_real_dir, canon_inbox: f.canon_inbox.clone(), canon_docs: f.canon_docs.clone(), canon_parent: f.canon_parent.clone() }
+}

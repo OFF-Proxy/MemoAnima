@@ -16,6 +16,7 @@ import { playStartFrame } from "../../editor/playStart";
 import { PlayClock, startTimeOf, type BgmPlan, type PlayHost } from "../../editor/playClock";
 import { wakeFrame, sleepFrame, frameHasAsleep } from "../../editor/sleep";
 import { AudioPreview, bgmPlaybackRate, normalizeTrim } from "../../editor/audio";
+import { playbackSession } from "../ios/audioSession";
 
 /** 先回りして起こすコマの数（PC の PREVIEW_AHEAD） */
 export const PREVIEW_AHEAD = 8;
@@ -297,6 +298,8 @@ export class LibraryPreview {
       se = pp.audio.se.filter((s) => !s.muted && used.has(s.id));
     }
     let prep: { bgm: AudioBuffer | null } = { bgm: null };
+    // ★V231 (Q-2): 音のある再生を始めるときだけ、消音のスイッチに関係なく鳴らす（止めたら戻す）
+    playbackSession(!!bgm || se.length > 0);
     try {
       prep = await this.audio.preparePlay(bgm, se);
     } catch {
@@ -361,6 +364,7 @@ export class LibraryPreview {
     } else if (!pause || clock) this.resume = null;
     clock?.stop();
     this.audio.stop();
+    playbackSession(false);
     if (was) this.view.changed();
   }
 }

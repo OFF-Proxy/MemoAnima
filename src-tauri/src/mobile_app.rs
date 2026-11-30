@@ -72,6 +72,13 @@ fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 
         mobile_export_all_status,
         mobile_export_all_cancel,
         mobile_library_notes,
+        // ★V231 (M-4・iOS): 共有を押したボタンから・音つきの MP4 の音（ネイティブの AAC）。iOS だけ（Android とデスクトップの表は変えない）
+        #[cfg(target_os = "ios")]
+        mobile_out_share_at,
+        #[cfg(target_os = "ios")]
+        mobile_aac_available,
+        #[cfg(target_os = "ios")]
+        mobile_aac_encode,
         // V212 (M-1c・D-M1-3): Android だけ。invoke はいつも postMessage で、生のボディ・生のバイト列の大きい渡しが使えないので、
         //  分けて送る（base64 の塊・4MiB 以下）・分けて受け取る（4MiB 以下の切れ端）。iOS の表は変えない（commands::ANDROID_COMMANDS と同じ並び）
         #[cfg(target_os = "android")]
@@ -133,8 +140,24 @@ pub fn run() {
     #[cfg(target_os = "ios")]
     let builder = builder.setup(|app| {
         sweep_io(app.handle());
+        // ★V231 (M-4): ネイティブの呼び戻し（選んだ物を写す）が使う一時の場所
+        if let Ok(io) = io_dirs_from_app(app.handle()) {
+            crate::pclib::mobile::ios_io::init(io);
+        }
         Ok(())
     });
+    // ★V231 (M-4・IO28): 「このアプリで開く」・共有で受け取ったファイル（RunEvent::Opened）。iOS だけ（Android とデスクトップは下の run のまま）
+    #[cfg(target_os = "ios")]
+    {
+        builder
+            .build(tauri::generate_context!())
+            .expect("error while running tauri application")
+            .run(|app, event| {
+                if let tauri::RunEvent::Opened { urls } = event {
+                    crate::pclib::mobile::ios_io::native::opened(app, &urls);
+                }
+            });
+    }
     #[cfg(target_os = "android")]
     let builder = builder.setup(|app| {
         sweep_chunks(app.handle());
@@ -142,6 +165,8 @@ pub fn run() {
         sweep_io(app.handle());
         Ok(())
     });
+    // ★V231: iOS は上の build().run() で受け取りの知らせを受ける（この行は Android だけ＝中身は前のまま）
+    #[cfg(not(target_os = "ios"))]
     builder
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

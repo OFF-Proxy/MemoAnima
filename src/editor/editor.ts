@@ -76,8 +76,7 @@ import {
   bgmPlaybackRate,
   renderExportMix,
 } from "./audio";
-import type { BgmTrack, SeTrack, } from "./model";
-import { sanitizeAudio } from "./model";
+import type { SeTrack, } from "./model"; // ★V233: BgmTrack と sanitizeAudio は［適用］の中身と一緒にコアへ（applyBgmTrack）
 import { createSlider, SliderHandle } from "../ui/slider";
 import { t } from "../i18n";
 // V171: 線画アイコン（絵文字は OS で絵が変わるので、インライン SVG・currentColor に）
@@ -128,6 +127,8 @@ import {
 } from "./fonts";
 // ★V213 (M-2a): 描く操作はコア（src/editor/core/editorCore.ts）。この Editor はそれを受け継ぎ、画面と入力の皮だけを持つ
 import { EditorCore, type CoreCallbacks, yieldToInput, type Tool, type StrokeSample, type XformHitSizes, PEN_SIZES } from "./core/editorCore";
+// ★V233 (A-161 の①): 曲の作業コピーの決まり（画面を持たない純関数・モバイルの音声のシートも同じものを呼ぶ）
+import { bgmWorkFrom, bgmWorkReplace, bgmWorkDelete, bgmNormTrim, bgmTrimStartFromInput, bgmTrimEndFromInput, bgmDragTrimStart, bgmDragTrimEnd, bgmSeekTrimStart, bgmWorkTrack } from "./core/bgmWork";
 export type { TextSettings } from "./core/editorCore";
 
 // M14 (S-1): ツール形式ストリップとサイドパネルが**同じ定義から**ボタン群を作るための単一ソース。
@@ -730,6 +731,9 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
     if (this.xformPeek && (this.peekCode === null || e.code === this.peekCode)) {
       this.setXformPeek(false);
     }
+    // ★V230 (A-145): 「押している間だけ消しゴム」も同じ物理キーを離したら戻す（戻すのはコア）
+    const holdKey = this.eraserHoldKey();
+    if (holdKey !== undefined && (holdKey === null || e.code === holdKey)) this.eraserHoldEnd();
   };
   /** M11-5: ウィンドウがフォーカスを失ったときの後始末。
    *
@@ -756,6 +760,8 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
     this.altHeld = false;
     // M11-11: 透かしたままフォーカスを失うと keyup が来ない（薄いまま戻らなくなる）
     this.setXformPeek(false);
+    // ★V230 (A-145): 押している間だけ消しゴムも同じ（離したのと同じに戻す。描いている途中なら下の endPointerSession で線を終えてから）
+    this.eraserHoldEnd();
     this.endPointerSession("blur");
     // レイヤー行のドラッグも同じ理由で取り残される（pointerup が来ないと
     // 以後どの行も掴めなくなる）。こちらは取り消し＝並びは動かさない
@@ -821,7 +827,7 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
     this.saveRedirect = null;
     // ★V199 (A-106): 開いたファイルの名前。保存先が決まっていて選び直さない（＝ライブラリのファイルを開いた・
     //  その作品のオートセーブを戻した）ならその名前、ドロップで開いたならそのファイルの名前、新しいメモは null。
-    //  「保存先を選ぶ」かどうかの判定は main.ts の editorWorkRef（V198）と同じ
+    //  「保存先を選ぶ」かどうかの判定は V198 の editorWorkRef と同じだった（V230 で editorWorkRef は消した）
     this.fileBase = opts.fileName || (saveCtx && !this.askSaveTarget ? saveCtx.baseName : null);
     // ★V214: 位置・履歴・未保存の印・開いた印・性能の口・作品ごとの知らせ・描きかけを最初の姿に（コアの openWorkReset・字と順は前と同じ）
     this.openWorkReset(project, cb);
@@ -1902,20 +1908,8 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
     const orig = proj.audio?.bgm ?? null;
     const fps = FPS_TABLE[proj.speedIndex] || 8;
     const frameCount = proj.frames.length;
-    // BGM 作業コピー（キャンセルで破棄）
-    const w = {
-      bytes: (orig?.data ?? null) as Uint8Array | null,
-      mime: orig?.mime ?? "audio/wav",
-      name: orig?.name as string | undefined,
-      source: (orig?.source ?? "external") as "kwz" | "external" | "mic",
-      muted: orig?.muted ?? false,
-      volume: orig?.volume ?? 1,
-      trimStartMs: orig?.trimStartMs ?? 0,
-      trimEndMs: (orig?.trimEndMs ?? null) as number | null,
-      syncMode: (orig?.syncMode ?? "audioToAnim") as "audioToAnim" | "animToAudio",
-      baseSpeedIndex: orig?.baseSpeedIndex ?? proj.speedIndex,
-      deleted: false,
-    };
+    // BGM 作業コピー（キャンセルで破棄）。★V233: 作り方と決まりは core/bgmWork.ts（字は前と同じ）
+    const w = bgmWorkFrom(orig, proj.speedIndex);
     let buffer: AudioBuffer | null = null;
     // M6-4 P-3: 対数ズーム（0=全体 〜 1=最大ズーム0.5秒窓）＋明示パン（viewStart=表示窓の左端秒）
     let zoomT = 0;
@@ -1953,13 +1947,7 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
     let stopMarkT: number | null = null;
     // M6-6 R-5: 一時停止位置（V209: 描き終わっていた所。null=一時停止中でない）
     let trialPaused: PlayPaused | null = null;
-    const normTrim = () => {
-      const dur = buffer?.duration ?? 0;
-      const ts = Math.max(0, Math.min(w.trimStartMs / 1000, Math.max(0, dur - 0.05)));
-      let te = w.trimEndMs != null ? Math.min(w.trimEndMs / 1000, dur) : dur;
-      if (te <= ts) te = dur;
-      return { ts, te };
-    };
+    const normTrim = () => bgmNormTrim(w, buffer?.duration ?? 0); // ★V233
     /** M5-1（独立レビューの指摘#2）: 試し再生も速度連動 rate を適用（通常再生・書き出しと一致させる） */
     const trialRate = () => bgmPlaybackRate(proj.speedIndex, w.baseSpeedIndex);
     /** V209: 試し再生の BGM（窓で作業中の値。トリムを変えると、次に頭から鳴らすときから効く＝毎回読む） */
@@ -2416,14 +2404,7 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
           await runWithBusy("audio.load", t("ed.busy.audio.label"), async () => {
             const picked = await self.cb.readAudioFile(sel);
             if (!picked) return;
-            w.bytes = picked.bytes;
-            w.mime = picked.mime;
-            w.name = picked.name;
-            w.source = "external";
-            w.deleted = false;
-            w.trimStartMs = 0;
-            w.trimEndMs = null;
-            w.baseSpeedIndex = proj.speedIndex; // M5-1: 付けた時点の速度が連動の基準
+            bgmWorkReplace(w, picked, proj.speedIndex); // ★V233: M5-1 付けた時点の速度が連動の基準・トリムを外す
             zoomT = 0;
             viewStart = 0;
             stopMarkT = null; // Q-2: 音源が変わるのでマーカーもクリア
@@ -2431,7 +2412,7 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
             done = true;
             // V154b (W-8): 波形にするデコードは長い曲で数秒かかる。同じ箱の中で続ける（W-9: その間は編集を受け付けない）
             try {
-              buffer = await decodeAudio(w.bytes);
+              buffer = await decodeAudio(picked.bytes); // ★V233: w.bytes と同じもの（差し替えは bgmWorkReplace の中＝型の絞り込みが届かない）
             } catch {
               self.cb.toast(t("ed.audio.decodeFailed.toast"));
             }
@@ -2442,8 +2423,7 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
         if (done) render();
       });
       box.querySelector("#ap-del")?.addEventListener("click", () => {
-        w.deleted = true;
-        w.bytes = null;
+        bgmWorkDelete(w); // ★V233
         buffer = null;
         render();
       });
@@ -2507,23 +2487,16 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
       (box.querySelector("#ap-start") as HTMLInputElement | null)?.addEventListener(
         "change",
         (e) => {
-          w.trimStartMs = Math.max(
-            0,
-            Math.round(Number((e.target as HTMLInputElement).value) * 1000) || 0
-          );
+          w.trimStartMs = bgmTrimStartFromInput((e.target as HTMLInputElement).value); // ★V233
           syncInputs();
         }
       );
       (box.querySelector("#ap-end") as HTMLInputElement | null)?.addEventListener(
         "change",
         (e) => {
-          const v = (e.target as HTMLInputElement).value.trim();
-          let endMs = v === "" ? null : Math.max(0, Math.round(Number(v) * 1000) || 0);
-          if (endMs != null && endMs <= w.trimStartMs) {
-            self.cb.toast(t("ed.audio.trimEndInvalid.toast"));
-            endMs = null;
-          }
-          w.trimEndMs = endMs;
+          const r = bgmTrimEndFromInput((e.target as HTMLInputElement).value, w.trimStartMs); // ★V233
+          if (r.invalid) self.cb.toast(t("ed.audio.trimEndInvalid.toast"));
+          w.trimEndMs = r.endMs;
           syncInputs();
         }
       );
@@ -2613,11 +2586,9 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
           }
           const x = localX(e);
           if (dragging === "start") {
-            w.trimStartMs = Math.max(0, Math.round(toTime(x) * 1000));
-            if (w.trimEndMs != null && w.trimEndMs <= w.trimStartMs) w.trimEndMs = null;
+            bgmDragTrimStart(w, toTime(x)); // ★V233
           } else if (dragging === "end") {
-            const ms = Math.round(toTime(x) * 1000);
-            w.trimEndMs = ms > w.trimStartMs ? ms : w.trimEndMs;
+            bgmDragTrimEnd(w, toTime(x)); // ★V233
           } else if (dragging === "viewpan") {
             // ルーラーを掴んで表示窓を動かす（右へドラッグ＝過去へスクロール）
             const dSec = (x - lastX) * (view().vd / cv.width);
@@ -2630,12 +2601,8 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
             // 波形自体が指に追従する。trimStart と表示窓を同じ量だけ動かすと
             // 線・ルーラーのスクリーン座標が不変のまま波形だけが動く。
             const dSec = (x - lastX) * (view().vd / cv.width);
-            const before = w.trimStartMs;
-            const durMs = (buffer?.duration ?? 0) * 1000;
-            w.trimStartMs = Math.round(
-              Math.max(0, Math.min(durMs, before - dSec * 1000))
-            );
-            viewStart = view().v0 + (w.trimStartMs - before) / 1000;
+            const movedMs = bgmSeekTrimStart(w, dSec, buffer?.duration ?? 0); // ★V233
+            viewStart = view().v0 + movedMs / 1000;
             lastX = x;
           }
           syncInputs();
@@ -2672,30 +2639,8 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
         );
       }
       box.querySelector("#ap-apply")?.addEventListener("click", () => {
-        // M5-1: BGM だけを書き戻す（SE は即時反映＋Undo なので触らない）
-        const bgm: BgmTrack | null =
-          w.deleted || !w.bytes
-            ? null
-            : {
-                source: w.source,
-                mime: w.mime,
-                data: w.bytes,
-                muted: w.muted,
-                volume: w.volume,
-                trimStartMs: w.trimStartMs,
-                trimEndMs: w.trimEndMs,
-                syncMode: w.syncMode,
-                baseSpeedIndex: w.baseSpeedIndex,
-                name: w.name,
-              };
-        const se = proj.audio?.se ?? [];
-        proj.audio = bgm || se.length > 0 ? { bgm, se } : null;
-        sanitizeAudio(proj); // BGM削除などで宙に浮いた状態を正規化
-        self.dirty = true;
-        self.audioPreview.invalidate();
-        self.updateAudioToolButton();
-        self.updateFilmSeMarks();
-        self.updateSizeMeter(); // V154 (W-2 ③): BGM のバイト列もメモリに載る
+        // M5-1: BGM だけを書き戻す（SE は即時反映＋Undo なので触らない）。★V233 (A-161 の①): 書き戻しはコアの口
+        self.applyBgmTrack(bgmWorkTrack(w));
         close();
       });
       box.querySelector("#ap-cancel")?.addEventListener("click", () => close());
@@ -3602,6 +3547,7 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
         className: "lay-op",
         title: t("ed.layer.opacity.title"),
         onInput: (v) => this.setLayerOpacityLive(ld, v), // ★V214: 中身はコア
+        onChange: () => this.commitLayerOpacity(), // ★V230 (A-146): 離したらコマの絵を必ず 1 回
       });
       // M15 (K-1): 📌 全コマ共通トグル（クリップの隣）。フォルダには付けない＝レイヤー行だけ
       const pin = document.createElement("span");
@@ -4442,6 +4388,8 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
   private async onWobbleClick(): Promise<void> {
     if (this.xformGuard()) return; // 変形中は止める（既存の流儀）
     if (!this.project.frames[this.frameIndex]) return;
+    // ★V230 (A-151): 小窓の前に再生を止める（［このコマの絵を消す］・画像の取り込みと同じ形）。見本と起点は止めたときのコマ
+    if (this.playing) this.stopPlayback();
     const opt = await this.openWobbleDialog();
     if (!opt) return;
     // ★V213 (M-2a): 作る計算はコア（applyWobble）。ダイアログは画面（PC）
@@ -5058,6 +5006,15 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
       this.refitFilmTimer = null;
       if (this.mounted) this.refitFilmNow();
     }, 120);
+  }
+
+  /** ★V230 (A-146): 他のコマの見た目も変わった → 見えている（前後 200px の内の）コマのサムネを全部描き直す。
+   *  見えていないものは手放してある＝見えたときに今の状態で描かれる。眠ったコマは paintFilmThumb が起こして描いて片づける（V156・V216b） */
+  protected override repaintFilmLayers() {
+    for (const cv of [...this.filmVisible]) {
+      const idx = Number((cv.parentElement as HTMLElement | null)?.dataset.idx);
+      if (!Number.isNaN(idx)) this.paintFilmThumb(idx, cv);
+    }
   }
 
   private refitFilmNow() {
@@ -7231,8 +7188,12 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
       this.updatePanCursor(true);
       return;
     }
+    // ★V230 (A-145・§2-2 の 6): ペンの消しゴム側（buttons の 32・button の 5）で始めた線は消しゴムで描く。道具の表示は変えない（その線だけ）。
+    //   右ボタン（button 2）の扱い（M10-19）は上のまま。描く道具のときだけ（変形・選択・文字・歪みの途中の状態は壊さない）
+    if (e.pointerType === "pen" && ((e.buttons & 32) !== 0 || e.button === 5)) this.penEraserBegin();
     // ★V213 (M-2a): 描き始めはコア（サンプルの画素への落とし方・道具ごとの始め方）。PC は画面の続きだけ
     const r = this.strokeStart(this.sampleOf(e));
+    this.penEraserSettle(); // ★V230 (A-145): 線が始まらなかった（ロック等）ならすぐ戻す
     if (r === "xform") {
       // R-2: ドラッグ開始直後にモードラベルを表示（ペンでhoverが取れない環境でも判別できる）
       this.showXformModeLabel(this.dragMode, e.clientX, e.clientY);
@@ -8014,9 +7975,16 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
   private async onAddFramesClick(): Promise<void> {
     if (this.xformGuard()) return;
     if (!this.project.frames[this.frameIndex]) return;
+    // ★V230 (A-151): 小窓の前に再生を止める（ゆらゆら差分と同じ）
+    if (this.playing) this.stopPlayback();
     const opt = await this.openAddFramesDialog();
     if (!opt) return;
     await this.addFrames(opt.count, opt.duplicate);
+  }
+
+  /** ★V230 (A-148): 外から開いたファイルを今は道に乗せない（ダイアログ・重い処理・保存の飛行中）。終わってから main.ts が乗せる */
+  isBusyForOpen(): boolean {
+    return this.dialogOpen() || this.saveInFlight != null;
   }
 
   /** M11-2: ダイアログ（確認・保存先ピッカー・音声パネル等）が開いているか。
@@ -8268,6 +8236,10 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
       case "xform.peek":
         // 押している間だけ透かす。戻すのは keyup（peekCode が一致したとき）
         if (this.xformActive) this.setXformPeek(true, this.peekPendingCode);
+        break;
+      case "tool.eraserHold":
+        // ★V230 (A-145): 押している間だけ消しゴム。戻すのは keyup（同じ物理キー）・blur（xform.peek と同じ考え）
+        this.eraserHoldStart(this.peekPendingCode);
         break;
       case "view.miniToggle":
         // M11-16: id は据え置き（旧プリセットに保存された割り当てがそのまま新トグルを動かす）。

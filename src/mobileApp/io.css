@@ -1,0 +1,85 @@
+/* V231 (部C・M-4): 出し入れの画面（書き出しのシート・取り込みの選ぶ箱・画像の取り込み・全部書き出す）の見た目。
+   ★部品は確認の箱（.mb-dialog）と区切りのボタン（.mb-seg）。色は mobile.css の変数だけ（U-9）。
+   ★当たりは 44（UI §3-7）: 区切りのボタンと数の欄は 44 の高さ。項目が多い区切りは折り返す（横に送らない＝横スクロール 0） */
+.mb-dialog.mb-io-sheet {
+  width: 560px;
+}
+.mb-io-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.mb-io-label {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.mb-io-seg {
+  flex-wrap: wrap;
+}
+.mb-io-seg .mb-seg-item {
+  flex: 1 1 auto;
+  min-height: 44px;
+  height: auto;
+  padding: 4px 10px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.mb-io-seg .mb-seg-item.mb-dim {
+  opacity: 0.4;
+}
+.mb-io-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.mb-io-num {
+  width: 84px;
+  height: 44px;
+  border: 2px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 16px;
+  text-align: center;
+}
+.mb-io-num:disabled {
+  opacity: 0.4;
+}
+.mb-io-hint,
+.mb-io-sub {
+  font-size: 12px;
+  color: var(--ink);
+  opacity: 0.75;
+  overflow-wrap: anywhere;
+}
+.mb-io-estimate {
+  font-size: 13px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.mb-io-warn {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--red);
+  overflow-wrap: anywhere;
+}
+.mb-io-warn:empty {
+  display: none;
+}
+.mb-io-progress {
+  font-size: 16px;
+}
+.mb-io-preview {
+  align-self: center;
+  width: 320px;
+  max-width: 100%;
+  aspect-ratio: 4 / 3;
+  height: auto;
+  image-rendering: pixelated;
+  border: 2px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel);
+}

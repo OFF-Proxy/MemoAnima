@@ -424,7 +424,9 @@ export const IPAD_ORIENTATIONS = ["UIInterfaceOrientationPortrait", "UIInterface
 /** ★V225 (P・C17): gen/apple（コミットしない・作り直される）へ当てる iOS のネイティブのファイル（src-tauri/ios-extra/）。
  *  Sources へ写し、Xcode のプロジェクトに入っていなければ XcodeGen で作り直して入れる（project.yml の Sources の中は全部入る）。
  *  入れられなければ止める（ペンのダブルタップの受け口が無いビルドを、あるつもりで配らない） */
-export const IOS_EXTRA_FILES = ["MAPencilTap.m"];
+/** ★V231 (M-4): 出し入れの iOS のネイティブ（MAIo.m）と、写真に足す許可の説明の 7 言語（<言語>.lproj/InfoPlist.strings） */
+export const IOS_EXTRA_LANGS = ["ja", "en", "es", "pt-BR", "ko", "zh-Hans", "zh-Hant"];
+export const IOS_EXTRA_FILES = ["MAPencilTap.m", "MAIo.m", ...IOS_EXTRA_LANGS.map((l) => `${l}.lproj/InfoPlist.strings`)];
 export function iosExtraNeedsRegen(pbxproj: string, files: readonly string[] = IOS_EXTRA_FILES): boolean {
   return files.some((f) => !pbxproj.includes(f));
 }
@@ -439,6 +441,7 @@ function iosApplyExtra(gen: string, team: string): string {
   for (const f of IOS_EXTRA_FILES) {
     const src = readFileSync(path.join(srcDir, f));
     const dst = path.join(dstDir, f);
+    mkdirSync(path.dirname(dst), { recursive: true }); // ★V231: <言語>.lproj
     if (!existsSync(dst) || !readFileSync(dst).equals(src)) {
       writeFileSync(dst, src);
       copied++;
@@ -485,7 +488,7 @@ function buildIos(buildNumber: string, devcheck: boolean, sim: boolean): void {
   const icons = readdirSync(iconSrc).filter((n) => n.endsWith(".png"));
   for (const n of icons) copyFileSync(path.join(iconSrc, n), path.join(iconDst, n));
   console.log(`アイコン: src-tauri/icons/ios の ${icons.length} 枚を Assets.xcassets に入れた`);
-  console.log(`ios-extra（ペンのダブルタップの受け口）: ${iosApplyExtra(gen, team)}`);
+  console.log(`ios-extra（ペンのダブルタップの受け口・出し入れのネイティブ・写真の許可の説明）: ${iosApplyExtra(gen, team)}`);
   const env: NodeJS.ProcessEnv = { ...process.env, APPLE_DEVELOPMENT_TEAM: team, CARGO_ENCODED_RUSTFLAGS: `--remap-path-prefix=${os.homedir()}=~` };
   delete env.RUSTFLAGS;
   if (devcheck) env.MEMOANIMA_MOBILE_DEVCHECK = "1";

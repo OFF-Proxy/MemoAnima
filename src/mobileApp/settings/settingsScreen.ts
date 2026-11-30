@@ -50,6 +50,8 @@ export interface SettingsDeps {
   stats?: SettingsStats | null;
   /** 開いたときの区分（回したあと・言語を替えたあとの組み直しで同じ区分に戻す） */
   section?: SectionId;
+  /** ★V231 (部C・C-3): ［全部書き出す］（ライブラリから開いたときだけ渡す） */
+  exportAll?: () => void;
 }
 
 export interface SettingsHandle {
@@ -263,7 +265,9 @@ export function openSettings(deps: SettingsDeps): SettingsHandle {
         );
       }
       out.push(chips);
-      out.push(row(mt("mb.set.exportAll.btn"), mt("mb.set.exportAll.msg"), soonBtn("mb-set-go", mt("mb.set.exportAll.btn"), icon("export", 20), txt("", mt("mb.set.exportAll.btn")))));
+      // ★V231 (部C・C-3): ライブラリから開いた設定だけ押せる（描く画面から開いた設定は、作品を開いている間は書き出さない＝札のまま）
+      const ea = deps.exportAll;
+      out.push(row(mt("mb.set.exportAll.btn"), mt("mb.set.exportAll.msg"), ea ? btn("mb-set-go", mt("mb.set.exportAll.btn"), () => ea(), icon("export", 20), txt("", mt("mb.set.exportAll.btn"))) : soonBtn("mb-set-go", mt("mb.set.exportAll.btn"), icon("export", 20), txt("", mt("mb.set.exportAll.btn")))));
       out.push(h("div", "mb-set-warnbox", icon("warn", 22), txt("", mt("mb.set.uninstall.msg"))));
     } else if (cur === "about") {
       out.push(h("div", "mb-set-app", h("span", "mb-set-applogo"), h("div", "mb-set-rowtext", txt("mb-set-label", mt("mb.set.about.app.title", { version: deps.version })), txt("mb-set-hint", mt("mb.set.about.author.title")))));

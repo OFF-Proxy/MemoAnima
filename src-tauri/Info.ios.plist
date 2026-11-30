@@ -25,5 +25,59 @@
     <string>UIInterfaceOrientationLandscapeLeft</string>
     <string>UIInterfaceOrientationLandscapeRight</string>
   </array>
+  <!-- V231 (M-4・IO27): 共有シートの「ビデオを保存」「画像を保存」で写真に足すときの説明（無いと押したときに落ちる）。7 言語の訳は
+       src-tauri/ios-extra/<言語>.lproj/InfoPlist.strings（scripts/mobile_build.ts が gen/apple へ当てる）。ここは英語の既定 -->
+  <key>NSPhotoLibraryAddUsageDescription</key>
+  <string>Used when you save exported videos and images to Photos.</string>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>ja</string>
+    <string>en</string>
+    <string>es</string>
+    <string>pt-BR</string>
+    <string>ko</string>
+    <string>zh-Hans</string>
+    <string>zh-Hant</string>
+  </array>
+  <!-- V231 (M-4・IO28): .kwz・.ppm は 3DS の形式（このアプリの形式ではない）＝取り込む型として宣言する（Tauri の設定は書き出す型だけを
+       書けるので、ここに書く）。どれも public.data に従わせ、gzip の型に従わせない（アーカイブのアプリに取られないように）。
+       文書の型（CFBundleDocumentTypes）と .memoanima・.animemo の書き出す型は src-tauri/tauri.ios.conf.json の fileAssociations -->
+  <key>UTImportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>com.arcana.memoanima.kwz</string>
+      <key>UTTypeDescription</key>
+      <string>KWZ animation</string>
+      <key>UTTypeConformsTo</key>
+      <array>
+        <string>public.data</string>
+      </array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array>
+          <string>kwz</string>
+        </array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>com.arcana.memoanima.ppm</string>
+      <key>UTTypeDescription</key>
+      <string>PPM animation</string>
+      <key>UTTypeConformsTo</key>
+      <array>
+        <string>public.data</string>
+      </array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array>
+          <string>ppm</string>
+        </array>
+      </dict>
+    </dict>
+  </array>
 </dict>
 </plist>

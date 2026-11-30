@@ -57,6 +57,8 @@ export interface KeyEnv {
   spaceHeld(on: boolean): void;
   /** 変形の「下を見る」（押している間だけ） */
   peek(on: boolean): void;
+  /** ★V232 (A-145): 押している間だけ消しゴム（tool.eraserHold）を戻す。code＝離したキー（そのキーで始めたときだけ戻す）・null＝フォーカスを失った・畳む（必ず戻す） */
+  eraserHoldRelease(code: string | null): void;
   peeking(): boolean;
   /** フォーカスを失った: 接触の残りを畳む（描いている線はそこまでで確定） */
   pointerSessionEnd(): void;
@@ -94,6 +96,7 @@ export const MOBILE_COMMANDS: Readonly<Record<string, string | null>> = {
   "view.rotate": "rotate", // 表示を 90° 回す（PC の回転のボタンと同じ 4 方向）
   "view.flip": "flip", // 表示を左右反転（表示のパネルのスイッチと同じ）
   "xform.peek": "peek", // 押している間だけ下を見る（変形の帯の札と同じ・離したら戻す）
+  "tool.eraserHold": "eraserHold", // ★V232 (A-145): 押している間だけ消しゴム（PC と同じコアの口・離したキーで戻す・画面の札は無し）
   "view.miniToggle": "mini", // ミニプレビュー（表示のパネルのスイッチと同じ）
   "view.focusToggle": "focus", // ツールを隠す・表示する（下の帯のボタンと同じ）
 };
@@ -125,6 +128,10 @@ export class KeyboardHandler {
     this.lookup = buildLookup(preset);
   }
 
+  /** ★V232 (A-145): いま走らせているコマンドのキー（押している間だけのコマンドが、離すキーを覚える＝PC の peekPendingCode） */
+  pendingKey(): string | null {
+    return this.pendingCode;
+  }
   /** Space を押しているか（振り分け層の pan の入力） */
   spaceIsHeld(): boolean {
     return this.space;
@@ -251,6 +258,7 @@ export class KeyboardHandler {
       if (wasHeld && !panned && held <= SPACE_TAP_MS && !this.stopped(e)) env.togglePlayback();
     }
     if (env.peeking() && (this.peekCode === null || e.code === this.peekCode)) env.peek(false);
+    env.eraserHoldRelease(e.code); // ★V232 (A-145): 押している間だけ消しゴム（PC の keyupHandler と同じ）
   }
 
   /** ★フォーカスを失った（PC の blurHandler）: 候補を捨てる・Space をおろす・透かしを戻す・接触を畳む */
@@ -262,6 +270,7 @@ export class KeyboardHandler {
     this.spacePanned = false;
     env.spaceHeld(false);
     env.peek(false);
+    env.eraserHoldRelease(null); // ★V232 (A-145): PC の blurHandler と同じ
     env.pointerSessionEnd();
   }
 
@@ -272,5 +281,6 @@ export class KeyboardHandler {
     this.spacePanned = false;
     this.env.spaceHeld(false);
     if (this.env.peeking()) this.env.peek(false);
+    this.env.eraserHoldRelease(null);
   }
 }
