@@ -6802,6 +6802,7 @@ export class EditorCore<CB extends CoreCallbacks = CoreCallbacks, CV = unknown> 
         }
         this.pushBufferHistory("塗り", buf2, before);
         this.renderCanvas();
+        this.paintFilmThumb(this.frameIndex); // V235 (A-176): バケツもコマの絵をすぐ塗り直す（ほかの道具と同じ）
         break;
       }
       case "shape":

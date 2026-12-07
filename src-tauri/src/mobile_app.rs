@@ -68,6 +68,7 @@ fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 
         mobile_in_import,
         mobile_in_read,
         mobile_in_discard,
+        mobile_in_requeue,
         mobile_export_all_begin,
         mobile_export_all_status,
         mobile_export_all_cancel,
@@ -144,6 +145,8 @@ pub fn run() {
         if let Ok(io) = io_dirs_from_app(app.handle()) {
             crate::pclib::mobile::ios_io::init(io);
         }
+        // ★V236 (A-178): 前に出たときの見回り（ネイティブの呼び戻し）が使う
+        crate::pclib::mobile::ios_io::native::remember_app(app.handle());
         Ok(())
     });
     // ★V231 (M-4・IO28): 「このアプリで開く」・共有で受け取ったファイル（RunEvent::Opened）。iOS だけ（Android とデスクトップは下の run のまま）

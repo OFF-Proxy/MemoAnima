@@ -128,6 +128,8 @@ mod tests {
                     "TagArgs" => rt::<TagArgs>(sample),
                     "OutNativeArgs" => rt::<OutNativeArgs>(sample),
                     "InPickArgs" => rt::<InPickArgs>(sample),
+                    // V237: 受け取りを引き取る画面の印
+                    "RecvArgs" => rt::<RecvArgs>(sample),
                     "InImportArgs" => rt::<InImportArgs>(sample),
                     "InReadArgs" => rt::<InReadArgs>(sample),
                     "ExportAllArgs" => rt::<ExportAllArgs>(sample),

@@ -231,6 +231,11 @@ pub fn locate_album(d: &Dirs, album: &str) -> Result<(String, PathBuf), Refusal>
         // 置き換えで形が変わる名前は、ライブラリの一覧から来た名前ではない
         return Err(Refusal(code::BAD_NAME));
     }
+    // ★V235（独立レビューの止める 3）: iOS では OS の受け取りの置き場「Inbox」はアルバムではない（一覧から隠すだけでなく、作品を移す先・
+    //  取り込みの先・保存の先・控えから戻す先にもしない。中のファイルは消さない＝受け取りの道は Documents/Inbox を直に見る）
+    if library::hide_os_inbox() && library::is_os_inbox_album(&a) {
+        return Err(Refusal(code::ALBUM_MISSING));
+    }
     if !d.lib.is_dir() {
         return Err(Refusal(code::ALBUM_MISSING));
     }

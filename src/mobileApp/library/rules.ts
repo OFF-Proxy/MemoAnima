@@ -9,9 +9,10 @@
 //    元: src/library.ts の shelfItems（746〜765）／写した所: このファイルの shelfItems／比べ方: v225 [L]（PC の関数の本文を取り出して、
 //    同じ入力で同じ順）
 import { categoryOf, PIC_W, PIC_H, PIC_BORDER, alignToDevice } from "../view/zoom";
-import { guideNeeded } from "../editor/arrange";
+import { guideNeeded, shapeOf } from "../editor/arrange";
 import type { LibraryWork } from "../../mobile/port";
 import { foldName } from "../../mobile/names";
+import { phoneLowLayout, phoneNarrowLayout, type PCamera, type PhoneLibLayout } from "./phoneLib";
 
 export type ShelfSort = "manual" | "name" | "date";
 
@@ -148,6 +149,18 @@ export interface MediumLayout {
   columns: number;
 }
 
+/** ★V241e (M-3・REQ_mobile_m3_phone.md v0.6 §6): スマホ縦（狭）のライブラリ。置き方の決まりは phoneLib.ts の phoneNarrowLayout
+ *  （上の帯 44・再生は幅いっぱい・操作・題・作品の操作・アルバムの段・一覧 3 列）。倍率は自由（dpr は使わない） */
+export function narrowLayout(w: number, h: number, _dpr: number, safe: { top: number; bottom: number }): PhoneLibLayout | null {
+  return phoneNarrowLayout(w, h, safe);
+}
+
+/** ★V241e (REQ v0.6 §7-1): スマホ横（低）のライブラリ。置き方の決まりは phoneLib.ts の phoneLowLayout
+ *  （再生は左の端から・絵は高さいっぱい・操作は絵に重ねる・右に一覧）。camera＝カメラの側（view/screen.ts の cameraSide） */
+export function lowLayout(w: number, h: number, _dpr: number, safe: { top: number; bottom: number; left?: number; right?: number }, camera: PCamera = null): PhoneLibLayout | null {
+  return phoneLowLayout(w, h, safe, camera);
+}
+
 export function mediumLayout(w: number, h: number, dpr: number): MediumLayout | null {
   const sp = spacing(false);
   const areaH = h - sp.top - sp.bottom;
@@ -174,11 +187,15 @@ export function mediumLayout(w: number, h: number, dpr: number): MediumLayout | 
   };
 }
 
-export type LibraryLayout = WideLayout | MediumLayout;
+export type LibraryLayout = WideLayout | MediumLayout | PhoneLibLayout;
 
 /** ★ライブラリの置き方（区分は描く画面と同じ決まり。案内が要る大きさ〔狭・低・幅 744 未満の中・高さ 721 未満の広〕は null＝決-20 の案内） */
-export function libraryLayout(w: number, h: number, dpr: number, folded: boolean): LibraryLayout | null {
+export function libraryLayout(w: number, h: number, dpr: number, folded: boolean, safe: { top: number; bottom: number; left?: number; right?: number } = { top: 0, bottom: 0 }, camera: PCamera = null): LibraryLayout | null {
   if (guideNeeded(w, h)) return null;
+  // ★V241: 狭と、幅 744 未満の中は、狭の置き方（区分は描く画面と同じ決まり＝arrange.ts の shapeOf）
+  if (shapeOf(w, h) === "narrow") return narrowLayout(w, h, dpr, safe);
+  // ★V241b: 低と、高さ 721 未満の広は、低の置き方
+  if (shapeOf(w, h) === "low") return lowLayout(w, h, dpr, safe, camera);
   return categoryOf(w, h) === "wide" ? wideLayout(w, h, dpr, folded) : mediumLayout(w, h, dpr);
 }
 

@@ -170,3 +170,266 @@ html.mb-android button.mb-set-switch::before {
 html.mb-android .mb-top button.mb-size::before {
   inset: -2px -4.5px;
 }
+
+/* ---- ★V242c: スマホ（狭＝縦・低＝横）の作り直した画面（V241d〜V241g）の当たり ----
+   V242 の節（上の段の札・左右の列・コマの帯）は、その部品が無くなったので外した（報告に、外す前に全部の形で当たる要素が 0 だったことを書いた）。
+   広げるのは空いている側へだけ: 隣の押せるものとの間は半分まで・押せない余白（頁の端・帯の地・絵の場所の縁）へは 48 に届くまで。
+   間 0 で並ぶもの（ツールの並び・よく使う色・色の小窓の色見本・取り消しとやり直し・上の段の右の 3 つ・一覧の行）は、隣の側へ広げない
+   （上の V226 の決まりのままだと、隣の見た目の縁の内まで当たりが伸びて、押した物と違う物が選ばれていた＝報告）。
+   ★inset は枠の内側から数える。ここの押せるものの枠は 2（縦横とも・密度で 1.905）なので「-2px − 広げる分」と書く。 */
+
+/* 戻る（丸 44）: 狭は上の段の左（上は頁の端）・低は上のツールバーの左（左は角の丸みの余白 26） */
+html.mb-android .mb-shape-narrow .mb-phtop > button.mb-back::before,
+html.mb-android .mb-shape-low .mb-phtop > button.mb-back::before {
+  content: "";
+  position: absolute;
+}
+
+/* ---- 狭（縦）の上の段（高さ 44・頁の上の端から）: 下の絵の場所の側へ 48 まで（y −1 から 47）。横は間の半分まで ---- */
+html.mb-android .mb-shape-narrow .mb-phtop > button.mb-back::before {
+  inset: -2px -3px -7px -6px;
+}
+html.mb-android .mb-shape-narrow .mb-phtop > button.mb-phlayer::before {
+  inset: -5px -3px -11px;
+}
+html.mb-android .mb-shape-narrow .mb-phtop > button.mb-onion::before {
+  inset: -2px -5px -7px -3px;
+}
+/* ［ツールを隠す］［保存］［その他］は間 0 で並ぶ（隠すの左と、その他の右だけ空いている）。幅は 44〜47.5 で例外 */
+html.mb-android .mb-shape-narrow .mb-phtop > button.mb-hide::before {
+  inset: -2px -2px -7px -5px;
+}
+html.mb-android .mb-shape-narrow .mb-phtop > button.mb-save::before {
+  inset: -2px -2px -7px;
+}
+html.mb-android .mb-shape-narrow .mb-phtop > button.mb-save + button.mb-tool::before {
+  inset: -2px -5.5px -7px -2px;
+}
+
+/* ---- 狭のコマの段（取り消し・やり直し・コマの帯・コマを足す・再生。高さ 44・上は下のまとまりの縁 4・下はツールの箱との間 8 の半分） ---- */
+html.mb-android .mb-shape-narrow .mb-phrow > button.mb-bb::before {
+  inset: -4px -2px;
+}
+/* 取り消し（左は頁の端まで 4）・やり直し（右はコマの帯との間の半分）・コマを足す（左はコマの帯との間の半分）・再生（右は頁の端まで 4） */
+html.mb-android .mb-shape-narrow .mb-phrow > button.mb-bb:first-child::before {
+  inset: -4px -2px -4px -6px;
+}
+html.mb-android .mb-shape-narrow .mb-phrow > button.mb-bb:first-child + button.mb-bb::before {
+  inset: -4px -5px -4px -2px;
+}
+html.mb-android .mb-shape-narrow .mb-phrow > .mb-film + button.mb-bb::before {
+  inset: -4px -2px -4px -5px;
+}
+html.mb-android .mb-shape-narrow .mb-phrow > button.mb-play::before {
+  inset: -4px -6px -4px -2px;
+}
+
+/* ---- 狭のツールの箱: ［色］［太さ］［色をもっと出す］（横に送る並びの外）。上は箱の縁・下は 2 段目との間の半分 ---- */
+html.mb-android .mb-shape-narrow .mb-phbox-row > button.mb-phcolor::before,
+html.mb-android .mb-shape-narrow .mb-phbox-row > button.mb-phsize::before,
+html.mb-android .mb-shape-narrow .mb-phbox-row > button.mb-phfavmore::before {
+  content: "";
+  position: absolute;
+}
+html.mb-android .mb-shape-narrow .mb-phbox-row > button.mb-phcolor::before {
+  inset: -5px -2px -2px -4.5px;
+}
+html.mb-android .mb-shape-narrow .mb-phbox-row > button.mb-phsize::before {
+  inset: -5px -6px -2px -2px;
+}
+html.mb-android .mb-shape-narrow .mb-phbox-row > button.mb-phfavmore::before {
+  inset: -4px -6px -2px -2px;
+}
+
+/* ---- 狭・低の、横に送る並び（ツールの 8 つ・よく使う色）と色の小窓の色見本: 間 0 で並ぶ。隣の側へ広げない（上下は送る入れ物が切る）＝44 で例外 ---- */
+html.mb-android .mb-phone-shape .mb-phfavs > button.mb-swatch::before,
+html.mb-android .mb-phone-shape .mb-phpop-grid > button.mb-swatch::before {
+  inset: -2px;
+}
+/* 色のシート・パネルの色見本（間 6）: 横は間の半分まで */
+html.mb-android .mb-phone-shape .mb-swatches:not(.mb-phpop-grid) > button.mb-swatch::before {
+  inset: -4px -3.5px;
+}
+
+/* ---- 低（横）の上のツールバー（高さ 40・見た目 38）: 下の絵の場所の側へ 48 まで。横は間の半分か角の丸みの余白まで ---- */
+html.mb-android .mb-shape-low .mb-phtop > button::before {
+  inset: -2px -2px -12px;
+}
+html.mb-android .mb-shape-low .mb-phtop > button.mb-back::before {
+  inset: -2px -3px -12px -6px;
+}
+html.mb-android .mb-shape-low .mb-phtop > button.mb-phlayer::before {
+  inset: -2px -3px -16px;
+}
+html.mb-android .mb-shape-low .mb-phtop > button.mb-onion::before {
+  inset: -2px -6px -12px -3px;
+}
+html.mb-android .mb-shape-low .mb-phtop > button.mb-play::before,
+html.mb-android .mb-shape-low .mb-phtop > .mb-film + button.mb-bb::before {
+  inset: -2px -4px -12px;
+}
+html.mb-android .mb-shape-low .mb-phtop > button.mb-save::before {
+  inset: -2px -2px -12px -6px;
+}
+html.mb-android .mb-shape-low .mb-phtop > button.mb-save + button.mb-tool::before {
+  inset: -2px -6px -12px -2px;
+}
+
+/* ---- 低の下のツールバー（見た目 38・下は頁の端）: 上の絵の場所の側へ 48 まで。かたまりの中は間 0 ---- */
+html.mb-android .mb-shape-low .mb-phbottom > .mb-phcluster > button::before,
+html.mb-android .mb-shape-low .mb-phbottom > button.mb-hide::before {
+  inset: -12px -2px -2px;
+}
+html.mb-android .mb-shape-low .mb-phbottom > .mb-phcluster:first-child > button:first-child::before,
+html.mb-android .mb-shape-low .mb-phbottom > .mb-phcluster > button.mb-phcolor::before {
+  inset: -12px -2px -2px -6px;
+}
+html.mb-android .mb-shape-low .mb-phbottom > .mb-phcluster > button.mb-phsize::before {
+  inset: -12px -6px -2px -2px;
+}
+html.mb-android .mb-shape-low .mb-phbottom > button.mb-hide::before {
+  inset: -12px -4px -2px;
+}
+
+/* ---- 狭・低: ［全体を見る］（32 の札）・［ツールを表示］（丸）・色の小窓の［つくる］・パネルの頭の札と四角・太さの小窓 ---- */
+html.mb-android .mb-phone-shape button.mb-phzoom::before {
+  inset: -13px -2px -7px;
+}
+html.mb-android .mb-shape-narrow button.mb-phshow::before {
+  content: "";
+  position: absolute;
+  inset: -2px -4px -7px;
+}
+html.mb-android .mb-shape-low button.mb-phshow::before {
+  inset: -11px -4px -3px;
+}
+/* 低の［全体を見る］: 下のツールバーとの間 10 は下の側が使う（上の絵の場所の側へだけ広げる） */
+html.mb-android .mb-shape-low button.mb-phzoom::before {
+  inset: -18px -2px -2px;
+}
+html.mb-android .mb-phone-shape .mb-phpop-head > button.mb-chip::before {
+  inset: -13.8px -2px -6px;
+}
+html.mb-android .mb-phone-shape .mb-panel-head > button.mb-chip::before {
+  inset: -9.8px -2px -10.2px;
+}
+/* パネル・シートの頭の四角（低は見た目 36・間 8）: 縦は 48 近く・横は間の半分まで（44） */
+html.mb-android .mb-shape-low .mb-panel-head > button.mb-sq::before {
+  inset: -7.8px -6px -8px;
+}
+html.mb-android .mb-phone-shape .mb-phpop-sizes > button.mb-size::before {
+  inset: -4px;
+}
+/* その他の札（高さ 44）: 上の間の半分へ 4 */
+html.mb-android .mb-phone-shape .mb-btnrow > button.mb-wide::before {
+  inset: -6px -2px -2px;
+}
+
+/* ---- コマを長押しの帯のボタン（高さ 44・間 4）: 上下 2 ずつ・横は間の半分 ---- */
+html.mb-android .mb-phone-shape .mb-framebar > button.mb-fb {
+  position: relative;
+}
+html.mb-android .mb-phone-shape .mb-framebar > button.mb-fb::before {
+  content: "";
+  position: absolute;
+  inset: -4px -4px;
+}
+
+/* ---- スマホのライブラリ（.mb-lib-phone）・設定 ---- */
+/* 上の帯の札（高さ 36・帯 44）: 上は頁の端・下は再生の絵（押すと再生）との間の半分まで＝41.5 で例外 */
+html.mb-android .mb-lib-phone .mb-lib-top > button.mb-lib-import::before,
+html.mb-android .mb-lib-phone .mb-lib-top > button.mb-lib-new::before,
+html.mb-android .mb-lib-phone .mb-lib-top > button.mb-lib-gear::before {
+  inset: -5px -2px -4.5px;
+}
+/* 作品の操作（高さ 38）: 上は 3・下は 6 */
+html.mb-android .mb-lib-phone .mb-lib-actions > button.mb-lib-act::before {
+  inset: -5px -2px -7.9px;
+}
+html.mb-android .mb-lib-phone .mb-lib-actions > button.mb-lib-morebtn::before {
+  inset: -5px -4px -7.9px -4px;
+}
+/* 低（横）のライブラリ: 一覧の 1 段目の札（高さ 36・上は頁の端まで 12）・絵に重ねる作品の操作（高さ 36・上 12・下は再生の帯との間の半分） */
+html.mb-android .mb-lib-phone .mb-plib-row1 > button.mb-lib-import::before,
+html.mb-android .mb-lib-phone .mb-plib-row1 > button.mb-lib-new::before,
+html.mb-android .mb-lib-phone .mb-plib-row1 > button.mb-lib-gear::before {
+  inset: -12px -2px -4px;
+}
+html.mb-android .mb-lib-phone .mb-plib-head > button.mb-lib-act::before {
+  inset: -8px -2px -7.9px;
+}
+html.mb-android .mb-lib-phone .mb-plib-head > button.mb-lib-morebtn::before {
+  inset: -8px -5px -7.9px -4px;
+}
+/* 虫めがね（44・置き場が無かった） */
+html.mb-android .mb-lib-phone button.mb-plib-searchbtn {
+  position: relative;
+}
+html.mb-android .mb-lib-phone button.mb-plib-searchbtn::before {
+  content: "";
+  position: absolute;
+  inset: -4px -4px -4px -5px;
+}
+/* 設定の区分の見出し（高さ 44・上下の余白 8）: 上下 2 ずつ（横は間 4 で並ぶので線の外へは広げない） */
+html.mb-android .mb-set-phone button.mb-set-navrow {
+  position: relative;
+}
+html.mb-android .mb-set-phone button.mb-set-navrow::before {
+  content: "";
+  position: absolute;
+  inset: -4px -2px;
+}
+
+/* ---- ★V242c (部G): 作品の札のサムネ（img）を長押ししたとき、Android の WebView が画像の引きずり（dragstart）を始めて、
+   長押し（運ぶ）の接触を取り消していた（0.5 秒で pointercancel）。画像だけ引きずれないようにする（見た目は変えない） ---- */
+html.mb-android .mb-lib-card img {
+  -webkit-user-drag: none;
+}
+
+/* ---- ★V242c (部D): Android の横は、キーボードで頁そのものが 112 まで低くなる（iPhone の横は見えている高さが 155 ほど残る）。
+   ①文字の欄にフォーカスのあるパネル: 上のツールバーの下（48）からでは、欄 40 の下の［やめる］［適用］が頁の外に出ていた
+     → キーボードの間だけ、上 8 から下 8 まで（V242 の「低のパネルは上 8〜下 8」と同じ。上のツールバーの右に重なる）
+   ②名前の欄の箱（名前を変える・新しいアルバム）: 欄の下のボタンが頁の外に出ていた → 頁が 130 未満の間だけ、欄と 2 つのボタンを 1 行
+     （V242 の保存先の箱の mb-kb-row と同じ形） ---- */
+html.mb-android .mb-kb-low.mb-shape-low .mb-panel:has(textarea:focus) {
+  top: 8px !important;
+  height: auto !important;
+  max-height: calc(100% - 16px) !important;
+}
+@media (max-height: 130px) {
+  html.mb-android #mb-layer .mb-dialog.mb-namebox.mb-kb:has(input.mb-name) {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    width: auto;
+    max-width: calc(100% - 16px);
+    padding: 8px;
+  }
+  html.mb-android #mb-layer .mb-dialog.mb-namebox.mb-kb:has(input.mb-name) > .mb-namebody {
+    flex: 1;
+    min-width: 0;
+  }
+  html.mb-android #mb-layer .mb-dialog.mb-namebox.mb-kb:has(input.mb-name) > .mb-dialog-btns {
+    flex: none;
+  }
+}
+
+/* ---- ★V242: 確認の箱が頁に入りきらないとき（スマホの横の「保存先を選ぶ」など）: ボタンの段は箱の下の端に見えたまま、中だけを送る ---- */
+html.mb-android .mb-dialog > .mb-dialog-btns {
+  position: sticky;
+  inset: auto 0 0;
+}
+
+/* ---- ★V242d (A-197・V242c の★2): ライブラリの作品の札を長押しして運ぶ ----
+ * 札を長押ししてから指を動かすと、札の touch-action（manipulation）のせいで WebView が一覧を自分で送り始め、pointercancel が来て運ぶのが止まっていた
+ * （受け身でない touchmove で止める形は効かなかった＝長押しのあとの touchmove は頁に 1 つも届かない。報告 部B）。
+ * ① 札の送りを WebView にさせない（一覧はアプリの側で送る＝札には元から ui/tap.ts の bindScroll が付いている・惰性あり）。
+ * ② 作品が多いと、一覧の行が札の高さまで伸びずに一覧の高さへ押し縮められていた（行の高さが auto・札が overflow: hidden で最小が 0。
+ *    スマホは 30 作品で札が約 10px・タブレットの横は 26 作品で約 34px）。行を札の高さにして、入りきらない分は送れるようにする。
+ *    iPhone と iPad（WebKit）で同じことが起きるかは、この作業では見ていない（報告の★） */
+html.mb-android .mb-lib .mb-lib-card {
+  touch-action: none;
+}
+html.mb-android .mb-lib .mb-lib-grid {
+  grid-auto-rows: max-content;
+}

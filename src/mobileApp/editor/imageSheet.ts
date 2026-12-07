@@ -10,7 +10,7 @@ import { t } from "../../i18n";
 import { mt } from "../i18n";
 import { h, btn, txt } from "../ui/dom";
 import { openDialog, toast } from "../ui/dialogs";
-import { io } from "../library/ioSheets";
+import { io, dropTooBig } from "../library/ioSheets";
 import { IoRefusal, type InItem } from "../../mobile/ioPort";
 import { convertToProject, frameToRgba, DEFAULT_CONVERT, type ConvertOptions, type SourceImage } from "../../editor/imageConvert";
 import type { Project } from "../../editor/model";
@@ -85,7 +85,7 @@ export async function imageImportFlow(target: ImagePlaceTarget): Promise<void> {
   const port = io();
   let items: InItem[] = [];
   try {
-    items = await port.pick(where.value, true);
+    items = dropTooBig(await port.pick(where.value, true)); // ★V234 (A-168 の 1)
   } catch (e) {
     release();
     target.log(`[V231] image pick refused ${e instanceof IoRefusal ? e.code : "error"}`);

@@ -10,10 +10,22 @@
 // ★倍率と位置の持ち越しは view/zoom.ts の carryView。
 import type { Tool } from "../../editor/core/editorCore";
 import { categoryOf, fitScale, boxSize, LAYOUT, type Category } from "../view/zoom";
+import { lowFits, narrowFits, NO_SAFE, type Safe } from "./phone";
 
-export type PanelId = "color" | "layer" | "toolset" | "view";
-/** 部品の置き方（案内を出している間は、案内に入る前の置き方のまま） */
-export type Shape = "wide" | "medium";
+/** ★V241: "more"＝狭のその他のシート（狭だけ。広と中のその他は一時的に開くメニューのまま） */
+export type PanelId = "color" | "layer" | "toolset" | "view" | "more";
+/** 部品の置き方（案内を出している間は、案内に入る前の置き方のまま）。★V241 (M-3): "narrow"＝スマホ縦（下からのシート） */
+export type Shape = "wide" | "medium" | "narrow" | "low";
+/** ★V241: 縦に積む置き方（中と狭）か。パネル〔狭はシート〕を開いたまま描ける・島とパネルはどちらか 1 つ、は中と狭で同じ。
+ *  ★V241b: 低（スマホ横）も同じ（パネルは開いたまま描ける・閉じるのは同じ札と［×］・島とパネルはどちらか 1 つ） */
+export function isTall(shape: Shape): boolean {
+  return shape !== "wide";
+}
+/** ★V241b: スマホの置き方（狭と低）か。帯が無い（帯の中身はツールのシート〔低はツールのパネル〕の中）・その他はシート〔低はパネル〕・
+ *  太さの島・下の帯〔低は列〕の［いまのツール］［消しゴム］［太さ］は、狭と低で同じ */
+export function isPhone(shape: Shape): boolean {
+  return shape === "narrow" || shape === "low";
+}
 
 /** 縦のツールの段の幅（ペン〜スポイトの 7・まとめたボタン・色〜表示の 4・区切り 2）と「表示」をその他へ移した幅・左右の余白 */
 export const MEDIUM_TOOLROW_W = 773;
@@ -48,17 +60,28 @@ export function wideTier(h: number): WideTier | null {
 
 /** ★決-20・E-2: 案内を出す大きさ（狭・低・幅 744 未満の中）。744 以上の中では出さない。
  *  ★V223 (F-9): 広でも、段 3 でも入らない高さ（721 未満）は案内（列の中を送る形はとらない） */
-export function guideNeeded(w: number, h: number): boolean {
-  const c: Category = categoryOf(w, h);
-  if (c === "wide") return wideTier(h) === null;
-  if (c === "medium") return w < MEDIUM_MIN_W;
-  return true;
+export function guideNeeded(w: number, h: number, safe: Safe = NO_SAFE): boolean {
+  // ★V241 (M-3・REQ_mobile_m3_phone.md §2): 狭と、幅 744 未満の中は、案内をやめて狭の置き方にする。
+  // ★V241b (REQ §2・§4): 低（高さ 500 未満）と、高さ 721 未満の広も、案内をやめて低の置き方にする。
+  // ★V241d (REQ v0.6 §2): 案内が残るのは、スマホの置き方も入らない大きさだけ。狭＝幅 320 未満か絵の場所の高さが 120 未満・
+  //  低＝幅 480 未満かツールバーを出した絵の場所の高さが 100 未満（phone.ts の narrowFits・lowFits。詰め方の段はやめた）
+  const s = rawShape(w, h);
+  if (s === "low") return !lowFits(w, h, safe);
+  if (s === "narrow") return !narrowFits(w, h, safe);
+  return false;
 }
 
-/** 置き方（案内が要る大きさでは null） */
-export function shapeOf(w: number, h: number): Shape | null {
-  if (guideNeeded(w, h)) return null;
-  return categoryOf(w, h) === "wide" ? "wide" : "medium";
+/** 大きさだけから決まる置き方（案内を見ない） */
+function rawShape(w: number, h: number): Shape {
+  const c: Category = categoryOf(w, h);
+  if (c === "low") return "low";
+  if (c === "wide") return wideTier(h) === null ? "low" : "wide";
+  return c === "medium" && w >= MEDIUM_MIN_W ? "medium" : "narrow";
+}
+
+/** 置き方（案内が要る大きさでは null）。★V241: 狭と、幅 744 未満の中は "narrow"。★V241b: 低と、高さ 721 未満の広は "low" */
+export function shapeOf(w: number, h: number, safe: Safe = NO_SAFE): Shape | null {
+  return guideNeeded(w, h, safe) ? null : rawShape(w, h);
 }
 
 /** ★E-2: 縦で「表示」をその他のメニューへ移すか（幅 805 未満） */
@@ -133,6 +156,8 @@ export interface OpenState {
   frameBar: boolean;
   /** 縦でパネルと帯の両方が開いていて横に移ったときに閉じたパネル（縦に戻ったら開く） */
   panelMemo: PanelId | null;
+  /** ★V241b (D-5): 狭・低から中へ移ったとき、ツールのシートを帯に戻すなら一緒に開くパネル（帯に戻さないツールなら使わない） */
+  toolsetMemo?: PanelId | null;
 }
 
 /**
@@ -144,6 +169,31 @@ export interface OpenState {
 export function carryOpen(prev: Shape, next: Shape, s: OpenState): OpenState {
   if (prev === next) return { ...s };
   const out: OpenState = { ...s, more: false, frameBar: false };
+  // ★V241 (REQ §2): 狭のシートは同じ中身のパネルとして開き直す。狭には帯が無い（帯の中身はツールのシートの中）ので、
+  //  狭へ入るときは、帯が開いていてパネルが無ければツールのシートを開き、帯は閉じる。狭を出るときは、その他のシートを閉じる（太さの島は呼ぶ側が閉じる）
+  // ★V241b (REQ §2・§4): 低も同じ（パネルとして開き直す）。狭と低のあいだは、開いていたシート〔パネル〕を同じ中身で開き直し、その他は閉じる
+  if (isPhone(next)) {
+    // ★V241b (D-5・V241 の★13 の②): 帯がツールのシートを取ったときは、横で覚えていたパネルを覚えたまま持つ（中 → 広 → 狭 → 中 で
+    //  中に戻ったときに、中で開いていたパネルを開き直す＝REQ §2。狭ではシートは 1 つなので開かない）
+    const keepMemo = !!(s.strip && !s.panel && s.panelMemo);
+    if (s.strip && !s.panel) out.panel = "toolset";
+    else if (!s.panel && s.panelMemo) out.panel = s.panelMemo;
+    if (isPhone(prev) && out.panel === "more") out.panel = null;
+    out.strip = null;
+    out.panelMemo = keepMemo ? s.panelMemo : isPhone(prev) && s.panel === "toolset" ? s.panelMemo : null;
+    return out;
+  }
+  if (isPhone(prev) && out.panel === "more") out.panel = null;
+  // ★V241b (D-5): 狭・低のツールのシートと、その後ろに覚えたパネル＝広と中では「帯と覚えたパネル」に戻す（帯にするのは画面の側＝
+  //  帯のあるツールのときだけ）。ここでは覚えたパネルを、中なら開き、広なら覚えたまま残す
+  if (isPhone(prev) && s.panel === "toolset" && s.panelMemo) {
+    if (next === "wide") out.panelMemo = s.panelMemo;
+    else {
+      out.panelMemo = null;
+      out.toolsetMemo = s.panelMemo;
+    }
+    return out;
+  }
   if (next === "wide") {
     if (s.panel && s.strip) {
       out.panelMemo = s.panel;
@@ -167,9 +217,20 @@ export function keyboardOnly(prev: { w: number; h: number } | null, next: { w: n
 
 export type Hand = "right" | "left";
 
-/** 左右を入れ替えるか（広だけ。縦〔中〕は段と帯が横並びで左右の差が無いので入れ替えない） */
+/** 左右を入れ替えるか（広だけ。縦〔中〕は段と帯が横並びで左右の差が無いので入れ替えない）。
+ *  ★V241b (指示書 A-6 の決め): 低も入れ替える（コマの帯のほかを左右に映す＝戻るも右上へ。位置は phone.ts の lowGeometryFor） */
 export function handSwapped(shape: Shape, hand: Hand): boolean {
-  return shape === "wide" && hand === "left";
+  return (shape === "wide" || shape === "low") && hand === "left";
+}
+
+/** ★V241c (A-186): ツールを隠したときに［ツールを表示］が残る角（お知らせの文はこの角を言う）。
+ *  狭＝上の段の右（右上）。低＝下のツールバーの右端（利き手が左なら左端＝左下）。
+ *  広と中＝下の帯の右の端（下の帯は利き手で映さない＝広で利き手が左でも右下）。 */
+export type ShowToolsCorner = "top-right" | "bottom-right" | "bottom-left";
+export function showToolsCorner(shape: Shape, hand: Hand): ShowToolsCorner {
+  if (shape === "narrow") return "top-right";
+  if (shape === "low" && hand === "left") return "bottom-left";
+  return "bottom-right";
 }
 
 /** 広の部品の矩形（CSS の寸法と同じ数。scripts/v225_smoke.ts [H] が CSS の字と突き合わせる） */

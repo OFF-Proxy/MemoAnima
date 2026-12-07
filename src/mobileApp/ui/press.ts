@@ -46,12 +46,15 @@ export interface PressSpec {
   scroll: { box: ScrollBox; axis: Axis } | null;
   /** 触れたときに、この入れ物の惰性を止めた（その接触では押したことにしない・長押しにしない） */
   stoppedInertia?: boolean;
+  /** ★V241d (REQ_mobile_m3_phone.md §4-1): 押したまま上へこの距離だけ動かしたら、長押しを待たずに長押しと同じ扱いにする（扇を開く）。
+   *  上の動きが横の動き以上のときだけ（横へ先に動いたら送るだけ）。無ければ今までどおり */
+  flickUp?: number;
 }
 
 export type PressPhase = "press" | "held" | "scroll" | "swiped" | "moved";
 
 /** 動かしたときに起きること（画面の側が部品へ伝える） */
-export type PressEvent = { kind: "none" } | { kind: "drag"; x: number; y: number } | { kind: "swipe"; dx: number } | { kind: "scroll" };
+export type PressEvent = { kind: "none" } | { kind: "drag"; x: number; y: number } | { kind: "swipe"; dx: number } | { kind: "scroll" } | { kind: "held"; x: number; y: number };
 /** 離したときに起きること */
 export type PressEnd = { kind: "tap" } | { kind: "drop" } | { kind: "fling"; velocity: number } | { kind: "none" };
 
@@ -91,6 +94,12 @@ export class Press {
     if (this.phase === "held") return { kind: "drag", x, y };
     if (this.phase === "scroll") return this.scrollTo(x, y, t);
     if (this.phase === "swiped") return { kind: "none" };
+    // ★V241d: 押したまま上へ flickUp 以上（上の動きが横の動き以上）＝長押しと同じ扱い（その場で扇を開く）。向きが決まったあとはしない
+    const fu = this.spec.flickUp;
+    if (fu !== undefined && this.phase === "press" && this.wantsHold() && -dy >= fu && -dy >= Math.abs(dx)) {
+      this.phase = "held";
+      return { kind: "held", x, y };
+    }
     // ★12 を超えた瞬間の向きで決める（横の動きが縦の動き以上なら横）。あとで向きを変えても替えない
     if (this.dir === null && this.moved > TAP_SLOP) {
       this.dir = Math.abs(dx) >= Math.abs(dy) ? "x" : "y";

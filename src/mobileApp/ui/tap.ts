@@ -23,6 +23,8 @@ export interface HoldHandlers {
   drop?(x: number, y: number, cancelled: boolean): void;
   /** 長押しの前に横へすべらせた（dx が負＝左へ） */
   swipe?(dx: number): void;
+  /** ★V241d: 押したまま上へこの距離だけ動かしたら、長押しを待たずに hold を呼ぶ（そのあとは drag・drop） */
+  flickUp?: number;
 }
 
 /** 押してすぐ動かすもの（色の四角・色相の縦棒） */
@@ -135,7 +137,7 @@ export class TapManager {
     // ★もう一度触れたら惰性は止まる。その接触では押したことにしない・長押しにしない（動かせば、また送れる）
     //  送る口の無い所（パネルの頭・つまみ・ほかのボタン）に触れたときも、動いている惰性は全部止める（その接触はふつうに押せる）
     const stoppedInertia = scroll ? this.stopInertia(scroll.box) : (this.stopInertia(), false);
-    const press = new Press({ hold: !!hh?.hold, swipe: !!hh?.swipe, scroll, stoppedInertia }, e.clientX, e.clientY, this.timeOf(e));
+    const press = new Press({ hold: !!hh?.hold, swipe: !!hh?.swipe, scroll, stoppedInertia, flickUp: hh?.flickUp }, e.clientX, e.clientY, this.timeOf(e));
     const d: Down = { el: a?.el ?? null, act: a?.act ?? null, hh, track, press, timer: null };
     if (track) track.start(e.clientX, e.clientY);
     else if (press.wantsHold()) {
@@ -159,7 +161,15 @@ export class TapManager {
       this.clock.clearTimer(d.timer);
       d.timer = null;
     }
-    if (r.kind === "drag") d.hh?.drag?.(r.x, r.y);
+    if (r.kind === "held") {
+      // ★V241d: 上へはじいた＝長押しと同じ（待っていた時計は上で止めてある）。押した所で hold・いまの所で drag
+      if (d.timer !== null) {
+        this.clock.clearTimer(d.timer);
+        d.timer = null;
+      }
+      d.hh?.hold?.(d.press.x0, d.press.y0);
+      d.hh?.drag?.(r.x, r.y);
+    } else if (r.kind === "drag") d.hh?.drag?.(r.x, r.y);
     else if (r.kind === "swipe") d.hh?.swipe?.(r.dx);
   }
 

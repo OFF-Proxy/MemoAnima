@@ -197,19 +197,37 @@ export interface SettleCtx {
  * 広と中だけ（狭と低は M-3）。
  */
 export function settle(live: View, center: { x: number; y: number }, ctx: SettleCtx): View {
-  const fit = fitScale(ctx.cat, ctx.w, ctx.h, ctx.dpr);
-  const open = openView(ctx.cat, ctx.w, ctx.h, ctx.dpr);
-  const vis = visibleArea(ctx.cat, ctx.w, ctx.h, ctx.dpr, ctx.toolsHidden);
-  if (fit === null || !open || !vis) return live;
+  const g = viewGeo(ctx.cat, ctx.w, ctx.h, ctx.dpr, ctx.toolsHidden);
+  return g ? settleGeo(live, center, g) : live;
+}
+
+/** ★V241 (M-3): 倍率と位置を決めるのに要る画面の数（fit・開いたときの位置・見える範囲）。広と中は下の viewGeo、狭は editor/phone.ts の数から作る */
+export interface ViewGeo {
+  fit: number;
+  open: View;
+  vis: Rect;
+  dpr: number;
+}
+export function viewGeo(cat: Category, w: number, h: number, dpr: number, toolsHidden: boolean): ViewGeo | null {
+  const fit = fitScale(cat, w, h, dpr);
+  const open = openView(cat, w, h, dpr);
+  const vis = visibleArea(cat, w, h, dpr, toolsHidden);
+  if (fit === null || !open || !vis) return null;
+  return { fit, open, vis, dpr };
+}
+
+/** ★V241: settle の中身（画面の数を受け取る形。決まりは settle の頭の説明のまま） */
+export function settleGeo(live: View, center: { x: number; y: number }, g: ViewGeo): View {
+  const { fit, open, vis } = g;
   const rot = snapRotation(live.rotationDeg);
-  const s = snapScale(live.scale, fit, ctx.dpr);
+  const s = snapScale(live.scale, fit, g.dpr);
   // ★V220（独立レビューの指摘）: fit と開いたときの位置へ戻すときも、90°・270° なら縦と横を入れ替えた大きさで端の決まりを通す
-  if (s === null) return rot === 0 || rot === 180 ? { ...open, rotationDeg: rot } : clampToEdges({ ...open, rotationDeg: rot }, vis, ctx.dpr);
+  if (s === null) return rot === 0 || rot === 180 ? { ...open, rotationDeg: rot } : clampToEdges({ ...open, rotationDeg: rot }, vis, g.dpr);
   // 離した所を中心に寄る（中心の下の絵の点が動かない）
   const k = s / live.scale;
   const x = center.x - (center.x - live.x) * k;
   const y = center.y - (center.y - live.y) * k;
-  return clampToEdges({ scale: s, x, y, rotationDeg: rot }, vis, ctx.dpr);
+  return clampToEdges({ scale: s, x, y, rotationDeg: rot }, vis, g.dpr);
 }
 
 /** 端の決まりと物理画素への丸め（寄ったあと・次に指で動かしたあと） */
@@ -250,22 +268,23 @@ export interface ViewCtx {
  * 広と中だけ（狭と低は null＝画面の側は案内を出していて、倍率と位置を動かさない）。
  */
 export function carryView(prev: ViewCtx, next: ViewCtx, v: View, toolsHidden: boolean): View | null {
-  const nOpen = openView(next.cat, next.w, next.h, next.dpr);
-  const nFit = fitScale(next.cat, next.w, next.h, next.dpr);
-  const nVis = visibleArea(next.cat, next.w, next.h, next.dpr, toolsHidden);
-  if (!nOpen || nFit === null || !nVis) return null;
+  const n = viewGeo(next.cat, next.w, next.h, next.dpr, toolsHidden);
+  if (!n) return null;
+  return carryViewGeo(viewGeo(prev.cat, prev.w, prev.h, prev.dpr, toolsHidden), n, v);
+}
+
+/** ★V241: carryView の中身（前と後の画面の数を受け取る形。前の数が無ければ〔案内から戻った等〕開いたときの位置） */
+export function carryViewGeo(p: ViewGeo | null, n: ViewGeo, v: View): View {
   const rot = snapRotation(v.rotationDeg);
-  const pFit = fitScale(prev.cat, prev.w, prev.h, prev.dpr);
-  const pVis = visibleArea(prev.cat, prev.w, prev.h, prev.dpr, toolsHidden);
   const toOpen = (): View => {
-    const o = { ...nOpen, rotationDeg: rot };
-    return rot === 0 || rot === 180 ? o : clampToEdges(o, nVis, next.dpr);
+    const o = { ...n.open, rotationDeg: rot };
+    return rot === 0 || rot === 180 ? o : clampToEdges(o, n.vis, n.dpr);
   };
-  if (pFit === null || !pVis || v.scale <= pFit || v.scale < nFit) return toOpen();
+  if (!p || v.scale <= p.fit || v.scale < n.fit) return toOpen();
   // 絵の箱の大きさは同じ（倍率と回転が同じ）なので、見える範囲の真ん中が動いた分だけ動かすと、真ん中の下の絵の点が付いてくる
-  const dx = nVis.x + nVis.w / 2 - (pVis.x + pVis.w / 2);
-  const dy = nVis.y + nVis.h / 2 - (pVis.y + pVis.h / 2);
-  return clampToEdges({ scale: v.scale, x: v.x + dx, y: v.y + dy, rotationDeg: rot }, nVis, next.dpr);
+  const dx = n.vis.x + n.vis.w / 2 - (p.vis.x + p.vis.w / 2);
+  const dy = n.vis.y + n.vis.h / 2 - (p.vis.y + p.vis.h / 2);
+  return clampToEdges({ scale: v.scale, x: v.x + dx, y: v.y + dy, rotationDeg: rot }, n.vis, n.dpr);
 }
 
 /** ツールを隠す・表示する（UI §4-1）: 倍率と位置は変えない（見える範囲だけが変わる・端の決まりは次に動かしたときから） */

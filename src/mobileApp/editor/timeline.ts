@@ -6,7 +6,7 @@
 //  （島を開くとパネルを閉じて覚え、島を閉じると戻す。島が開いているときにパネルを開くと島は閉じる＝覚えない）。
 // ★範囲: ［範囲］をオンにしたときのコマが起点。オンの間にコマを押すと起点からそのコマまで。オフで解ける。島を閉じるとオフになるが範囲は残る。
 import type { OpenState, PanelId, Shape } from "./arrange";
-import { carryOpen } from "./arrange";
+import { carryOpen, isTall, isPhone } from "./arrange";
 
 /** 島の寸法（ボード t01_timeline.png と ■4） */
 export const ISLAND = {
@@ -34,6 +34,7 @@ export function islandHeight(rows: number): number {
 
 /** 島の位置と大きさ */
 export function islandRect(shape: Shape, w: number, h: number, rows: number): { left: number; top: number; width: number; height: number } {
+  // ★V241: 狭の島の置き場（シートの場所）は画面の側が phone.ts の数で決める。ここの数は広と中のもの
   const side = shape === "wide" ? ISLAND.sideWide : ISLAND.sideMedium;
   const height = islandHeight(rows);
   return { left: side, top: h - ISLAND.bottom - height, width: w - side * 2, height };
@@ -54,8 +55,9 @@ export interface IslandOpen extends OpenState {
 /** ⌃ を押した: 島を開く。縦は開いていたパネルを閉じて覚える */
 export function openIsland(shape: Shape, s: IslandOpen): IslandOpen {
   const out: IslandOpen = { ...s, island: true };
-  if (shape === "medium" && s.panel) {
-    out.islandMemo = s.panel;
+  if (isTall(shape) && s.panel) {
+    // ★V241: 狭のその他のシート（タイムラインを開く札がある所）は覚えない
+    out.islandMemo = s.panel === "more" ? null : s.panel;
     out.panel = null;
   }
   return out;
@@ -64,13 +66,13 @@ export function openIsland(shape: Shape, s: IslandOpen): IslandOpen {
 /** ⌄ を押した: 島を閉じる。縦は覚えていたパネルを開く */
 export function closeIsland(shape: Shape, s: IslandOpen): IslandOpen {
   const out: IslandOpen = { ...s, island: false, islandMemo: null };
-  if (shape === "medium" && s.islandMemo && !s.panel) out.panel = s.islandMemo;
+  if (isTall(shape) && s.islandMemo && !s.panel) out.panel = s.islandMemo;
   return out;
 }
 
 /** パネルを開く: 縦で島が開いていれば島は閉じる（覚えない）。横は島はそのまま */
 export function openPanelOver(shape: Shape, s: IslandOpen, p: PanelId): IslandOpen {
-  if (shape === "medium") return { ...s, panel: p, island: false, islandMemo: null };
+  if (isTall(shape)) return { ...s, panel: p, island: false, islandMemo: null };
   return { ...s, panel: p };
 }
 
@@ -103,11 +105,14 @@ export function carryOpenIsland(prev: Shape, next: Shape, s: IslandOpen): Island
   if (prev === next) return { ...s };
   if (!s.island) return { ...carryOpen(prev, next, s), island: false, islandMemo: null };
   const out: IslandOpen = { ...s, more: false, frameBar: false };
-  if (next === "medium") {
+  if (isTall(next)) {
     // 縦では島とパネルはどちらか 1 つ: 開いていたパネル（無ければ E-3 で覚えていたパネル）を、島の後ろに覚える
-    out.islandMemo = s.panel ?? s.panelMemo;
+    // ★V241: 中と狭のあいだは、覚えたものをそのまま持つ。狭のその他のシートは覚えない・狭では帯を閉じる
+    out.islandMemo = isTall(prev) ? s.islandMemo : (s.panel ?? s.panelMemo);
+    if (out.islandMemo === "more") out.islandMemo = null;
     out.panel = null;
     out.panelMemo = null;
+    if (isPhone(next)) out.strip = null; // ★V241b: 低も同じ（帯が無い）
   } else {
     const p = s.islandMemo;
     out.islandMemo = null;

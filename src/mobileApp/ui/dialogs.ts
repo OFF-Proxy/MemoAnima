@@ -146,6 +146,57 @@ export function closeTopDialog(): "none" | "closed" | "kept" {
   return top() ? "closed" : "kept";
 }
 
+/** ★V241c: ソフトウェアキーボードが出ている間、地（scrim）を見えている所（visualViewport）に合わせて、箱をその中へ縮める。
+ *  inside は箱の中の要素（地と箱は出来事のときに closest で探す＝箱を置く前に呼んでよい）。返り値は片付け。
+ *  iPhone の WKWebView はキーボードで innerHeight も縮める（横の iPhone 15: 393 → 236・見えている高さ 158・ずれ 157）ので、
+ *  「innerHeight − 見えている高さ」では測れない。欄にフォーカスが無いときの見えている高さと比べて 80 を超えて縮み、箱の中の欄にフォーカスがあるときだけ。
+ *  見えている高さの知らせ（resize・scroll）に加えて、欄にフォーカスが来たら少しあとにも測り直す（知らせが来ない形の保険）。
+ *  書き出し・画像・音声のシート（openDialog）と、名前の島（nameDialog.ts）・初めての保存（saveDialog.ts）が使う */
+/** 文字を打つ欄か（つまみ・チェックボックス・ボタンの input ではキーボードは出ない） */
+function typesText(el: HTMLElement): boolean {
+  if (el.tagName === "TEXTAREA") return true;
+  if (el.tagName !== "INPUT") return false;
+  return ["text", "number", "search", "tel", "url", "email", "password", ""].includes((el as HTMLInputElement).type);
+}
+
+export function fitAboveKeyboard(inside: HTMLElement): () => void {
+  const vv = window.visualViewport;
+  if (!vv) return () => undefined;
+  let baseH = vv.height;
+  const onVv = () => {
+    const scrim = inside.closest(".mb-scrim") as HTMLElement | null;
+    const box = inside.closest(".mb-dialog") as HTMLElement | null;
+    if (!scrim || !box) return;
+    const f = document.activeElement as HTMLElement | null;
+    const inField = !!f && box.contains(f) && typesText(f);
+    if (!inField) baseH = vv.height; // 欄にフォーカスが無い＝キーボードは出ていない（回したときもここで測り直す）
+    const up = inField && baseH - vv.height > 80;
+    scrim.style.top = up ? `${vv.offsetTop}px` : "";
+    scrim.style.bottom = up ? "auto" : "";
+    scrim.style.height = up ? `${vv.height}px` : "";
+    scrim.classList.toggle("mb-kb-on", up);
+    box.classList.toggle("mb-kb", up);
+    if (up && f) f.scrollIntoView({ block: "nearest" }); // 下に留めたボタンの行に隠れない分は phoneScreens.css の scroll-margin
+  };
+  const timers: number[] = [];
+  const onFocus = () => {
+    // ★V241e: iPhone の横では、キーボードが出きるのが 0.8 秒より遅いことがある（欄が空の名前の島で、箱がキーボードの下に残った）。
+    //  少しあとにも測る（出ていなければ何も変わらない）
+    for (const ms of [120, 400, 800, 1400, 2200, 3200]) timers.push(window.setTimeout(onVv, ms));
+  };
+  vv.addEventListener("resize", onVv);
+  vv.addEventListener("scroll", onVv);
+  inside.addEventListener("focusin", onFocus);
+  inside.addEventListener("focusout", onFocus);
+  return () => {
+    vv.removeEventListener("resize", onVv);
+    vv.removeEventListener("scroll", onVv);
+    inside.removeEventListener("focusin", onFocus);
+    inside.removeEventListener("focusout", onFocus);
+    timers.forEach((t) => window.clearTimeout(t));
+  };
+}
+
 /** 確認を出して、押されたボタンの値を返す */
 export function openDialog<T>(spec: DialogSpec<T>): Promise<{ value: T; skip: boolean }> {
   return new Promise((resolve) => {
@@ -240,7 +291,14 @@ export function openDialog<T>(spec: DialogSpec<T>): Promise<{ value: T; skip: bo
       });
     }
     layer.append(scrim);
-    release = holdBackground(scrim as unknown as InertNode);
+    const held = holdBackground(scrim as unknown as InertNode);
+    // ★V241c: 欄のあるシート（書き出し・画像・音声＝io.css の mb-io-sheet）は、キーボードが出たら箱をその上へ縮める
+    //  （シートのファイルは変えない＝出し入れの中身に触らない。ボタンの行は phoneScreens.css で箱の下に留める）
+    const offKb = /(^|\s)mb-io-sheet(\s|$)/.test(spec.cls ?? "") ? fitAboveKeyboard(box) : () => undefined;
+    release = () => {
+      offKb();
+      held();
+    };
     spec.onReady?.(close, box);
   });
 }

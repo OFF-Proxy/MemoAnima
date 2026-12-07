@@ -1127,6 +1127,8 @@
   touch-action: pan-y;
   display: grid;
   grid-template-columns: repeat(var(--cols, 2), minmax(0, 1fr));
+  /* ★V241i (D-M3-33): 作品が多いと行が一覧の高さへ押し縮められていた（Android で見つけた）。行は札の高さ・入りきらない分は送る */
+  grid-auto-rows: max-content;
   gap: 10px;
   align-content: start;
   padding: 3px 3px 8px;

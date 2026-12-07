@@ -16,6 +16,8 @@ import { pressureCurve } from "../input/router";
 import { dialogOpen, toast } from "../ui/dialogs";
 import { btn, h, icon, txt } from "../ui/dom";
 import { holdBackground, type InertNode } from "../ui/modalInert";
+import { screenSize, safeInsets } from "../view/screen";
+import { shapeOf } from "../editor/arrange";
 import {
   fingerDrawShown,
   keyPresetChoices,
@@ -317,9 +319,33 @@ export function openSettings(deps: SettingsDeps): SettingsHandle {
     const hint = HINT[cur]?.() ?? "";
     const body = h("div", "mb-set-body", h("div", "mb-set-head", txt("mb-set-title", cur === "confirm" ? t("set.confirms.label") : mt(SECTION_LABEL[cur])), hint ? txt("mb-set-hint", hint) : null), ...buildSection(s));
     body.dataset.section = cur;
+    phoneShape();
     root.replaceChildren(top, h("div", "mb-set-main", h("div", "mb-card mb-set-navbox", nav), h("div", "mb-card mb-set-bodybox", body)));
     body.scrollTop = scrollKeep;
+    if (root.classList.contains("mb-set-phone")) root.querySelector(".mb-set-navrow.mb-on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
+
+  // ★V241 (M-3・REQ_mobile_m3_phone.md §5・UI §6-11): スマホ縦（狭）は 1 列。区分の見出しを上に横に並べ（横に送れる）、その下に中身。
+  //  どの項目も「区分を押す」の 1 回で届く。区分は描く画面と同じ決まり（arrange.ts の shapeOf）・上と下は安全域
+  function phoneShape(): void {
+    const { w, h: hh } = screenSize();
+    const phone = shapeOf(w, hh) === "narrow";
+    // ★V241b (REQ §5): スマホ横（低）も狭と同じ形（区分の見出しを上に横に並べる）。中身は左右の安全域の内（mb-set-low）
+    const low = shapeOf(w, hh) === "low";
+    const safe = safeInsets();
+    root.classList.toggle("mb-set-phone", phone || low);
+    root.classList.toggle("mb-set-low", low);
+    root.style.setProperty("--set-safe-t", `${phone || low ? safe.top : 0}px`);
+    root.style.setProperty("--set-safe-b", `${phone || low ? safe.bottom : 0}px`);
+    root.style.setProperty("--set-safe-l", `${low ? safe.left : 0}px`);
+    root.style.setProperty("--set-safe-r", `${low ? safe.right : 0}px`);
+  }
+  const onResize = () => {
+    if (closed) return;
+    phoneShape();
+    root.querySelector(".mb-set-navrow.mb-on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  };
+  window.addEventListener("resize", onResize);
 
   // ハードウェアキーボードの Esc で戻る（確認の箱が上に出ている間は箱が先に受ける）
   const onKey = (e: KeyboardEvent) => {
@@ -334,6 +360,7 @@ export function openSettings(deps: SettingsDeps): SettingsHandle {
       if (closed) return;
       closed = true;
       window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", onResize);
       root.remove();
       release();
       deps.closed();

@@ -1,0 +1,803 @@
+/* V241 (M-3・要件 docs/REQ_mobile_m3_phone.md §5・UI docs/REQ_mobile_ui_v1.md §6-8・§6-11):
+   スマホ（狭・低）のライブラリと設定の見た目。
+   ★色は mobile.css の変数だけ。位置と大きさは JS が書く（数は library/phoneLib.ts）。
+   ★広と中の見た目は変えない: ここの決まりは .mb-lib-phone（ライブラリの根）と .mb-set-phone（設定の根）の下にだけ効く。 */
+
+/* ---------------- 設定: 1 列（区分の見出しを上に横に並べる・その下に中身） ---------------- */
+.mb-set.mb-set-phone .mb-topbar {
+  height: calc(52px + var(--set-safe-t, 0px));
+  padding: var(--set-safe-t, 0px) 10px 0;
+  gap: 10px;
+}
+.mb-set.mb-set-phone .mb-set-main {
+  left: 8px;
+  right: 8px;
+  top: calc(60px + var(--set-safe-t, 0px));
+  bottom: max(8px, var(--set-safe-b, 0px));
+  flex-direction: column;
+  gap: 8px;
+}
+.mb-set.mb-set-phone .mb-set-navbox {
+  width: auto;
+  padding: 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  touch-action: pan-x;
+  scrollbar-width: none;
+}
+.mb-set.mb-set-phone .mb-set-navbox::-webkit-scrollbar {
+  display: none;
+}
+.mb-set.mb-set-phone .mb-set-nav {
+  flex-direction: row;
+  align-items: center;
+  width: max-content;
+}
+.mb-set.mb-set-phone .mb-set-navrow {
+  width: auto;
+  height: 44px;
+  padding: 0 12px;
+  gap: 8px;
+  flex: none;
+}
+.mb-set.mb-set-phone .mb-set-navname {
+  flex: none;
+  overflow: visible;
+}
+.mb-set.mb-set-phone .mb-set-navsep {
+  width: 0;
+  height: 28px;
+  margin: 0 4px;
+  border-top: 0;
+  border-left: 2px dashed var(--sep);
+}
+.mb-set.mb-set-phone .mb-set-navnote {
+  margin: 0 8px;
+  white-space: nowrap;
+}
+.mb-set.mb-set-phone .mb-set-body {
+  padding: 16px 14px 20px;
+}
+
+/* ---------------- ★V241e (要件 docs/REQ_mobile_m3_phone.md v0.6 §6・§7): スマホ（狭・低）のライブラリと全画面 ----------------
+   ★位置と大きさ（上の帯・再生の地・絵・操作・一覧）は JS が書く（数は library/phoneLib.ts の phoneNarrowLayout・phoneLowLayout・phoneFullLayout）。
+   ★名前を出すボタン＝新規メモ・取り込む・編集・書き出し。印だけ＝設定・検索・並び順・⋯。色の地は新規メモ（赤）と編集（青）だけ（D-M3-14）。
+   ★線 2px・硬い影なし・ボタンと欄の角 8・小窓 12（D-M3-21）。丸いボタンとつまみは丸のまま。 */
+
+/* ---- 上の帯（狭: 上の安全域の下に高さ 44・左 12・右 6。印・名前……新規メモ・取り込む・設定） ---- */
+.mb-lib.mb-lib-phone .mb-lib-top {
+  height: calc(var(--lib-topbar, 44px) + var(--lib-safe-t, 0px));
+  padding: var(--lib-safe-t, 0px) 6px 0 12px;
+  gap: 6px;
+}
+.mb-lib.mb-lib-phone .mb-lib-top[hidden] {
+  display: none;
+}
+.mb-lib.mb-lib-phone .mb-lib-tabs,
+.mb-lib.mb-lib-phone .mb-lib-top .mb-lib-searchbox {
+  display: none;
+}
+.mb-lib.mb-lib-phone .mb-lib-mark {
+  width: 28px;
+  height: 28px;
+  margin-top: 0;
+  border-radius: 6px;
+}
+.mb-lib.mb-lib-phone .mb-lib-logo {
+  width: 24px;
+  height: 18px;
+  margin-top: 0;
+}
+.mb-lib.mb-lib-phone.mb-plib-noname .mb-lib-logo {
+  display: none;
+}
+.mb-lib.mb-lib-phone .mb-lib-new,
+.mb-lib.mb-lib-phone .mb-lib-import,
+.mb-lib.mb-lib-phone .mb-lib-gear {
+  height: 36px;
+  margin-top: 0;
+  padding: 0 11px;
+  gap: 5px;
+  font-size: 14px;
+  flex: none;
+  position: relative;
+}
+/* 見た目は高さ 36。指に応える範囲は上下へ 4 ずつ（44） */
+.mb-lib.mb-lib-phone .mb-lib-new::before,
+.mb-lib.mb-lib-phone .mb-lib-import::before,
+.mb-lib.mb-lib-phone .mb-lib-gear::before {
+  content: "";
+  position: absolute;
+  inset: -6px -2px;
+}
+.mb-lib.mb-lib-phone .mb-lib-new {
+  order: 1;
+}
+.mb-lib.mb-lib-phone .mb-lib-import {
+  order: 2;
+  background: var(--panel);
+  color: var(--ink);
+}
+.mb-lib.mb-lib-phone .mb-lib-import > .mb-ic {
+  display: none;
+}
+.mb-lib.mb-lib-phone .mb-lib-gear {
+  order: 3;
+  width: 44px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--ink-on-accent);
+}
+.mb-lib.mb-lib-phone .mb-lib-guide {
+  inset: 0;
+}
+
+/* ---- 再生（狭: 幅いっぱい・下に線 2／低: 左の黒い地に、絵は高さいっぱい） ---- */
+.mb-lib.mb-lib-phone .mb-lib-preview {
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  background: var(--theater-bg);
+  overflow: hidden;
+}
+.mb-lib.mb-lib-phone:not(.mb-lib-low) .mb-lib-preview {
+  border-bottom: 2px solid var(--line);
+  box-sizing: border-box;
+}
+.mb-lib.mb-lib-phone .mb-lib-preview .mb-lib-canvas,
+.mb-lib.mb-lib-phone .mb-lib-preview .mb-lib-bigthumb {
+  position: absolute;
+  left: var(--pic-x, 0px);
+  top: var(--pic-y, 0px);
+  width: var(--pic-w, 100%);
+  height: var(--pic-h, 100%);
+  padding: 0;
+  background: var(--panel);
+}
+.mb-lib.mb-lib-phone .mb-lib-preview.mb-empty {
+  background: var(--paper2);
+}
+.mb-lib.mb-lib-phone .mb-lib-playmark {
+  left: calc(var(--pic-x, 0px) + var(--pic-w, 100%) / 2);
+  top: calc(var(--pic-y, 0px) + var(--pic-h, 100%) / 2);
+  width: 64px;
+  height: 64px;
+  margin: -32px 0 0 -32px;
+}
+/* 低は、押せる大きい再生のボタンを操作の側に出す（飾りの印は出さない） */
+.mb-lib.mb-lib-low .mb-lib-playmark {
+  display: none;
+}
+
+/* ---- 操作（狭: 絵の下に 3 段） ---- */
+.mb-lib.mb-lib-phone .mb-lib-ops {
+  padding: 0;
+  gap: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  justify-content: flex-start;
+  overflow: visible;
+}
+.mb-lib.mb-lib-phone .mb-lib-ops.mb-none .mb-lib-transport,
+.mb-lib.mb-lib-phone .mb-lib-ops.mb-none .mb-plib-bar {
+  opacity: 0.38;
+  pointer-events: none;
+}
+/* 作品が選ばれていないときは、題と作品の操作を出さない */
+.mb-lib.mb-lib-phone .mb-lib-ops.mb-none .mb-plib-title,
+.mb-lib.mb-lib-phone .mb-lib-ops.mb-none .mb-lib-actions,
+.mb-lib.mb-lib-phone .mb-lib-ops.mb-none .mb-plib-head,
+.mb-lib.mb-lib-phone .mb-lib-ops.mb-none .mb-plib-bigplay {
+  display: none;
+}
+.mb-lib.mb-lib-phone .mb-lib-transport {
+  height: 48px;
+  padding: 0 8px;
+  gap: 6px;
+}
+.mb-lib.mb-lib-phone .mb-lib-round {
+  width: 44px;
+  height: 44px;
+}
+.mb-lib.mb-lib-phone .mb-lib-play {
+  width: 44px;
+  height: 44px;
+}
+.mb-lib.mb-lib-phone .mb-lib-seek {
+  min-width: 48px;
+  margin: 0 6px;
+}
+.mb-lib.mb-lib-phone .mb-lib-pos {
+  min-width: 44px;
+  font-size: 13px;
+}
+.mb-plib-title {
+  flex: none;
+  height: 46px;
+  margin-top: 2px;
+  padding: 0 4px 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.mb-plib-title .mb-lib-round {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+.mb-plib-titlebox {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+}
+.mb-plib-titlebox .mb-lib-name {
+  font-size: 15px;
+  line-height: 20px;
+}
+.mb-plib-sub {
+  min-width: 0;
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--ink-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mb-lib.mb-lib-phone .mb-lib-actions {
+  flex: none;
+  height: 44px;
+  margin-top: 2px;
+  padding: 0 12px;
+  gap: 8px;
+  align-items: center;
+}
+.mb-lib.mb-lib-phone .mb-lib-act {
+  position: relative;
+  height: 38px;
+  min-width: 0;
+  padding: 0 14px;
+  flex: none;
+  font-size: 14px;
+  white-space: nowrap;
+}
+.mb-lib.mb-lib-phone .mb-lib-act::before {
+  content: "";
+  position: absolute;
+  inset: -5px -2px;
+}
+.mb-lib.mb-lib-phone .mb-lib-actions .mb-lib-edit {
+  flex: 1 1 0;
+  justify-content: center;
+}
+.mb-lib.mb-lib-phone .mb-lib-act.mb-lib-edit > :not(.mb-ic) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mb-lib.mb-lib-phone .mb-lib-export {
+  background: var(--panel);
+  color: var(--ink);
+}
+.mb-lib.mb-lib-phone .mb-lib-morebtn {
+  width: 44px;
+  padding: 0;
+}
+
+/* ---- 操作（低: 絵に重ねる。題……編集・書き出し・⋯／大きい再生／帯） ---- */
+.mb-lib.mb-lib-low .mb-lib-ops {
+  display: block;
+  pointer-events: none;
+  transition: opacity 0.2s;
+}
+.mb-lib.mb-lib-low .mb-lib-ops.mb-ov-hide {
+  opacity: 0;
+}
+.mb-plib-head {
+  position: absolute;
+  /* ★V241g (D-M3-31): カメラが右なら角の丸みのぶん内へ（値は画面が phoneLowLayout の head から入れる） */
+  left: var(--plib-head-l, 8px);
+  right: 8px;
+  top: 8px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+.mb-plib-head > * {
+  pointer-events: auto;
+}
+.mb-plib-head > .mb-lib-spacer {
+  pointer-events: none;
+  flex: 1 1 0;
+}
+/* 題は地つき。長い名前は題のほうが「…」で縮み、ボタンには掛からない（ボタンは縮まない） */
+.mb-plib-head .mb-plib-titlebox,
+.mb-plib-fulltitle {
+  flex: 0 1 auto;
+  max-width: 300px;
+  height: 44px;
+  padding: 0 10px;
+  box-sizing: border-box;
+  border-radius: 8px;
+  border: 2px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  pointer-events: none;
+}
+.mb-plib-head .mb-plib-titlebox .mb-lib-name,
+.mb-plib-fulltitle .mb-lib-name {
+  font-size: 14px;
+  line-height: 18px;
+}
+.mb-plib-head .mb-plib-sub,
+.mb-plib-fulltitle .mb-plib-sub {
+  color: var(--ink-soft);
+}
+.mb-lib.mb-lib-low .mb-plib-head .mb-lib-act {
+  height: 36px;
+}
+.mb-lib.mb-lib-low .mb-plib-head .mb-lib-act::before {
+  inset: -6px -2px;
+}
+.mb-plib-bigplay {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 64px;
+  height: 64px;
+  margin: -32px 0 0 -32px;
+  padding: 0;
+  border-radius: 999px;
+  background: var(--green);
+  color: var(--ink-on-accent);
+  box-shadow: none;
+  pointer-events: auto;
+}
+.mb-plib-bar {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  height: 52px;
+  padding: 0 6px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 2px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--ink);
+  pointer-events: auto;
+}
+.mb-plib-bar .mb-lib-round,
+.mb-plib-bar .mb-lib-play {
+  width: 40px;
+  height: 40px;
+  position: relative;
+}
+.mb-plib-bar .mb-lib-round::before {
+  content: "";
+  position: absolute;
+  inset: -4px -3px;
+}
+.mb-plib-bar .mb-lib-seek {
+  min-width: 40px;
+  margin: 0 6px;
+}
+.mb-plib-bar .mb-lib-pos {
+  min-width: 40px;
+  font-size: 13px;
+}
+
+/* ---- 一覧（狭: アルバムの段から下／低: 右の一覧＝1 段目・アルバムの段・3 列） ---- */
+.mb-lib.mb-lib-phone .mb-lib-shelf {
+  padding: 0;
+  gap: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.mb-lib.mb-lib-low .mb-lib-shelf {
+  box-sizing: border-box;
+  border-left: 2px solid var(--line);
+  padding: 8px var(--plib-pad-r, 14px) 0 10px;
+}
+.mb-plib-row1,
+.mb-plib-albumbar {
+  flex: none;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.mb-plib-row1[hidden],
+.mb-plib-albumbar[hidden] {
+  display: none;
+}
+.mb-lib.mb-lib-phone:not(.mb-lib-low) .mb-plib-albumbar {
+  padding: 0 4px;
+}
+/* 低の 1 段目（内側 243）: 日本語の「新規メモ」「取り込む」と設定が 1 段に入る詰め方 */
+.mb-lib.mb-lib-low .mb-plib-row1 .mb-lib-new,
+.mb-lib.mb-lib-low .mb-plib-row1 .mb-lib-import {
+  padding: 0 8px;
+}
+/* 低の 1 段目の設定は、地の上（紙の色）なので墨の印 */
+.mb-lib.mb-lib-low .mb-plib-row1 .mb-lib-gear {
+  color: var(--ink);
+}
+.mb-plib-ibtn {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+.mb-plib-ibtn.mb-open {
+  background: var(--yellow);
+  border-color: var(--line);
+  color: var(--ink-on-accent);
+}
+.mb-plib-chips {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  touch-action: pan-x;
+}
+.mb-plib-chips::-webkit-scrollbar {
+  display: none;
+}
+/* アルバムのボタン（スマホの設定の区分の見出しと同じ部品の形: 角 8・線 2・選んでいるものは墨の地） */
+.mb-plib-chip {
+  position: relative;
+  flex: none;
+  height: 34px;
+  max-width: 180px;
+  padding: 0 11px;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  background: var(--panel);
+  box-shadow: none;
+}
+.mb-plib-chip::before {
+  content: "";
+  position: absolute;
+  inset: -7px -3px;
+}
+.mb-plib-chipname {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mb-plib-chip .mb-lib-count {
+  flex: none;
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  font-weight: 400;
+  opacity: 0.75;
+}
+.mb-plib-chip.mb-on {
+  background: var(--ink);
+  color: var(--panel);
+}
+.mb-plib-chip.mb-open {
+  outline: 2px solid var(--yellow);
+  outline-offset: 1px;
+}
+.mb-plib-addchip {
+  border-style: dashed;
+  background: transparent;
+}
+/* 検索している間は、アルバムの段が欄と［×］に替わる */
+.mb-plib-albumbar .mb-lib-searchbox {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 38px;
+  margin: 0 0 0 4px;
+  padding: 0 10px;
+}
+.mb-lib.mb-lib-phone .mb-lib-grid {
+  flex: 1 1 0;
+  min-height: 0;
+  margin-top: 4px;
+  padding: 3px 8px calc(8px + var(--plib-pad-b, 0px));
+  gap: 8px;
+  align-content: start;
+}
+.mb-lib.mb-lib-low .mb-lib-grid {
+  padding: 3px 3px calc(8px + var(--plib-pad-b, 0px));
+  margin: 4px -3px 0;
+  gap: 6px;
+}
+.mb-lib.mb-lib-phone .mb-lib-card {
+  border-radius: 8px;
+  box-shadow: none;
+}
+.mb-lib.mb-lib-phone .mb-lib-card.mb-on {
+  box-shadow: none;
+  outline: 2px solid var(--red);
+  outline-offset: 0;
+}
+.mb-lib.mb-lib-phone .mb-lib-cardname {
+  height: auto;
+  min-height: 26px;
+  padding: 3px 6px;
+  font-size: 11px;
+  gap: 4px;
+}
+.mb-lib.mb-lib-low .mb-lib-cardframes {
+  display: none;
+}
+
+/* 縦で、検索の欄に字を打っている間にキーボードで頁が低くなったとき: 欄と一覧を上の帯のすぐ下に重ねる（位置と高さは JS） */
+.mb-lib.mb-lib-phone.mb-plib-kbsearch .mb-lib-shelf {
+  z-index: 4;
+  background: var(--paper);
+}
+
+/* ---- 小さな一覧（⋯・移動先・アルバム・並び順）: 幅 212・行 44。外はどこをタップしても閉じるだけ ---- */
+.mb-plib-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+}
+.mb-plib-scrim[hidden] {
+  display: none;
+}
+.mb-lib.mb-lib-phone .mb-lib-pop {
+  z-index: 7;
+  box-shadow: none;
+}
+/* 幅は 212。行の字が入らない言語では、入る幅まで広げる（切らない）。画面の幅−16 まで */
+.mb-lib.mb-lib-phone .mb-lib-pop-more,
+.mb-lib.mb-lib-phone .mb-lib-pop-album,
+.mb-lib.mb-lib-phone .mb-lib-pop-sort,
+.mb-lib.mb-lib-phone .mb-lib-pop-move {
+  width: max-content;
+  min-width: 212px;
+  max-width: calc(100% - 16px);
+  box-sizing: border-box;
+  padding: 6px;
+  gap: 0;
+  overflow-y: auto;
+}
+.mb-lib.mb-lib-phone .mb-lib-pop .mb-lib-menurow {
+  height: 44px;
+  min-height: 44px;
+  padding: 0 10px;
+  gap: 8px;
+  font-size: 14px;
+}
+.mb-lib.mb-lib-phone .mb-lib-pop .mb-lib-rowlabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mb-plib-soontag {
+  flex: none;
+  margin-left: auto;
+  padding: 1px 6px;
+  border: 2px solid currentColor;
+  border-radius: 6px;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+/* ---- 全画面（スマホ）: 黒い地・絵は高さいっぱい・操作は絵に重ねる。縦は時計回りに 90° 回して出す（枠の左上が原点） ---- */
+.mb-plib-full {
+  overflow: hidden;
+  background: var(--theater-bg);
+}
+.mb-plib-fullframe {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+}
+.mb-plib-fullpic {
+  position: absolute;
+  background: var(--panel);
+  line-height: 0;
+}
+.mb-plib-fullui {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transition: opacity 0.2s;
+}
+.mb-plib-fullui.mb-ov-hide {
+  opacity: 0;
+}
+.mb-plib-fullui > * {
+  position: absolute;
+  pointer-events: auto;
+}
+.mb-plib-fullui > .mb-plib-fulltitle {
+  pointer-events: none;
+}
+.mb-plib-fullui > .mb-plib-bigplay {
+  margin: 0;
+}
+.mb-plib-fullclose {
+  background: var(--panel);
+}
+.mb-plib-fullbar {
+  right: auto;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mb-lib.mb-lib-low .mb-lib-ops,
+  .mb-plib-fullui {
+    transition: none;
+  }
+}
+
+/* ---------------- ★V241b: スマホ横（低）の設定（.mb-set-low・mb-set-phone と一緒に付く）: 上の帯と中身は左右の安全域の内 ---------------- */
+.mb-set.mb-set-phone.mb-set-low .mb-topbar {
+  padding-left: calc(10px + var(--set-safe-l, 0px));
+  padding-right: calc(10px + var(--set-safe-r, 0px));
+}
+.mb-set.mb-set-phone.mb-set-low .mb-set-main {
+  left: calc(8px + var(--set-safe-l, 0px));
+  right: calc(8px + var(--set-safe-r, 0px));
+}
+
+/* ---------------- 確認の箱・小窓（幅 600 未満の画面＝狭）: 中身は変えずに、幅に入る形にする（REQ §5 の最後） ----------------
+   ゆらゆらの小窓は、見本（320×240・ドット等倍のまま）の下に選ぶものを積む。箱の左右の余白を詰めて、見本が幅 375 に入るようにする */
+@media (max-width: 599px) {
+  #mb-layer .mb-dialog {
+    max-width: calc(100% - 16px);
+    padding: 16px 12px;
+  }
+  #mb-layer .mb-wobblebody {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  #mb-layer .mb-wb-prevbox {
+    align-self: center;
+  }
+  /* お知らせ: 上の安全域の下（ライブラリと設定では上の帯の下・描く画面では上の段の下 10＝editor/phone.ts の toastTop と同じ数）・左右 16 */
+  #mb-layer .mb-toast {
+    top: calc(env(safe-area-inset-top, 0px) + 57px);
+    left: 16px;
+    right: 16px;
+    transform: none;
+    max-width: none;
+  }
+  /* 出るときの動きは、真ん中に置く形（左 50%）の回る動きではなく、薄く出るだけ（左右 16 の形ではずれるため） */
+  #mb-layer .mb-toast.mb-anim-flip {
+    animation: mb-fade 0.2s ease-out;
+  }
+}
+
+/* ---------------- ★V241c: 確認の箱とシート（スマホの縦＝幅 600 未満・スマホの横＝高さ 520 以下） ----------------
+   地の内側を安全域＋8 にして、箱がステータスバー・ダイナミックアイランド・ホームのバーにかからないようにする。
+   入りきらない箱は中を送る（REQ §3-4）。書き出し・画像・音声のシートは、ボタンの行を箱の下に留める（送っても［書き出し］が見える）。
+   iPad（高さ 744 以上・幅 600 以上）には効かない */
+@media (max-width: 599px), (max-height: 520px) {
+  #mb-layer .mb-scrim {
+    padding: calc(env(safe-area-inset-top, 0px) + 8px) calc(env(safe-area-inset-right, 0px) + 8px)
+      calc(env(safe-area-inset-bottom, 0px) + 8px) calc(env(safe-area-inset-left, 0px) + 8px);
+  }
+  #mb-layer .mb-dialog {
+    max-width: 100%;
+    max-height: 100%;
+  }
+  /* 箱の下の余白はボタンの行が持つ（送った中身が行の下から覗かないように） */
+  #mb-layer .mb-dialog.mb-io-sheet {
+    padding-bottom: 0;
+  }
+  #mb-layer .mb-io-sheet > .mb-dialog-btns {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    padding: 8px 0 16px;
+    background: var(--panel);
+    box-shadow: 0 -8px 8px -8px var(--panel);
+  }
+  /* ボタンの左右の余白を詰める（幅 171 の［このページに配置］が 1 行に入る。入らない言語は折り返す＝切らない） */
+  #mb-layer .mb-io-sheet .mb-dlg-btn {
+    padding: 0 10px;
+  }
+  /* キーボードが出ている間（ui/dialogs.ts の liftAboveKeyboard が付ける印）: 箱の上下の余白を詰めて、欄とボタンの行を両方残す */
+  #mb-layer .mb-dialog.mb-kb {
+    padding-top: 8px;
+    padding-bottom: 8px;
+    gap: 8px;
+  }
+  #mb-layer .mb-dialog.mb-io-sheet.mb-kb {
+    padding-bottom: 0;
+  }
+  #mb-layer .mb-io-sheet.mb-kb > .mb-dialog-btns {
+    padding-bottom: 8px;
+  }
+  /* 上は安全域＋8 のまま（縦の iPhone ではキーボードが出ても、見えている所の上端はステータスバーの下ではない） */
+  #mb-layer .mb-scrim.mb-kb-on {
+    padding-bottom: 8px;
+  }
+  /* キーボードの間は、どの箱（名前の島・初めての保存も）もボタンの行を箱の下に留め、欄はその上に送る */
+  #mb-layer .mb-dialog.mb-kb {
+    padding-bottom: 0;
+  }
+  #mb-layer .mb-dialog.mb-kb > .mb-dialog-btns {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    padding-top: 8px;
+    padding-bottom: 8px;
+    background: var(--panel);
+    box-shadow: 0 -8px 8px -8px var(--panel);
+  }
+  #mb-layer .mb-dialog.mb-kb input {
+    scroll-margin-top: 8px;
+    scroll-margin-bottom: 76px;
+  }
+  /* フォーカスのある欄を箱の中で見える所へ送るとき、下に留めたボタンの行（50＋上下 8〜16）に隠れないように */
+  #mb-layer .mb-io-sheet input {
+    scroll-margin-top: 8px;
+    scroll-margin-bottom: 76px;
+  }
+}
+
+/* ---------------- ★V241e (D-M3-7・要件 v0.6 §8): 低（スマホの横）の保存先の箱は、キーボードが無くても畳んだ形 ----------------
+   上の一文と下の注を出さない・アルバムは 1 行で横に送る。印（mb-save-low）は ui/saveDialog.ts が、頁の高さが 500 未満のときだけ付ける
+   （iPad と狭には付かない）。キーボードが出て残りが 300 未満なら、今までどおり名前の欄と 2 つのボタンの 1 行（mb-kb-row） */
+#mb-layer .mb-dialog.mb-save-low .mb-save-lead,
+#mb-layer .mb-dialog.mb-save-low .mb-save-note {
+  display: none;
+}
+#mb-layer .mb-dialog.mb-save-low .mb-albums {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+#mb-layer .mb-dialog.mb-save-low .mb-albums::-webkit-scrollbar {
+  display: none;
+}
+
+/* ---------------- ★V241e (要件 v0.6 §8・A-192): スマホの横（高さ 520 以下）で、キーボードが出ている間の箱 ----------------
+   iPhone の横では、欄が空のとき、見えている高さの知らせにキーボードの上の帯（前へ・次へ・完了）の分が入らないことがある
+   （欄とボタンが帯の下に残った）。見えている高さの数に頼らず、箱を上に寄せ、名前の島は欄とボタンだけにする（見出し・ラベル・注を出さない）。
+   印（mb-kb-on・mb-kb）は ui/dialogs.ts の fitAboveKeyboard が、キーボードが出ている間だけ付ける。iPad と縦には効かない */
+@media (max-height: 520px) {
+  #mb-layer .mb-scrim.mb-kb-on {
+    align-items: flex-start;
+  }
+  /* どの箱も、キーボードの間は見出しを出さない（まとめて足すの小窓で、ボタンが帯に掛かった） */
+  #mb-layer .mb-dialog.mb-kb > .mb-dialog-head,
+  #mb-layer .mb-dialog.mb-namebox.mb-kb .mb-namebody > .mb-sub,
+  #mb-layer .mb-dialog.mb-namebox.mb-kb .mb-namebody > .mb-save-note {
+    display: none;
+  }
+  /* 名前と同じ形の小窓（まとめて足す）: キーボードの間は、数の段のほか（切り替えの行）を出さない（閉じたら戻る） */
+  #mb-layer .mb-dialog.mb-namebox.mb-kb .mb-namebody > :not(.mb-name):not(.mb-count-row):not(.mb-save-err) {
+    display: none;
+  }
+  #mb-layer .mb-dialog.mb-namebox.mb-kb > .mb-dialog-btns {
+    position: static;
+    box-shadow: none;
+  }
+}

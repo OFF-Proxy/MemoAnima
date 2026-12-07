@@ -98,11 +98,14 @@ export interface LibraryBackDeps {
   /** 浮かぶもの（移動の一覧・その他・並び順・アルバムの一覧） */
   popShown(): boolean;
   closePop(): void;
+  /** ★V241e: スマホの検索の欄（アルバムの段が欄と［×］に替わっている）・やめる。無い画面（iPad）は渡さなくてよい */
+  searchShown?(): boolean;
+  closeSearch?(): void;
   /** 開いている途中（「開いています」）・消している・動かしている途中 */
   busy(): boolean;
 }
 
-export type LibraryBackStep = "dialog" | "dialog-kept" | "editing" | "theater" | "settings" | "pop" | "busy" | "pass";
+export type LibraryBackStep = "dialog" | "dialog-kept" | "editing" | "theater" | "settings" | "pop" | "search" | "busy" | "pass";
 
 /** ライブラリの戻るボタンの手を作る。"pass" のときだけ受けない（＝裏へ回す） */
 export function libraryBack(d: LibraryBackDeps): LibraryBackStep {
@@ -122,6 +125,11 @@ export function libraryBack(d: LibraryBackDeps): LibraryBackStep {
   if (d.popShown()) {
     d.closePop();
     return "pop";
+  }
+  // ★V241e: 小さな一覧（⋯・アルバム・並び順）は「浮かぶもの」として上で閉じる。そのあと、検索の欄を閉じる
+  if (d.searchShown?.()) {
+    d.closeSearch?.();
+    return "search";
   }
   return "pass";
 }

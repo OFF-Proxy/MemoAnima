@@ -411,7 +411,7 @@ export class WorkScreen {
     if (this.closedOnce) return "closed";
     const ed = this.editor;
     const r = await suspendSequence({
-      interrupt: () => ed.mbInterrupt(),
+      interrupt: () => ed.mbFinishForBackground(), // ★V234 (A-169)
       otherOperationStarted: () => ed.mbOtherOperation(),
       suspendClock: () => this.clock.suspend(),
     });

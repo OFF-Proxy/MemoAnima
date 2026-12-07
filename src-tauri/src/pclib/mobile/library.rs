@@ -110,9 +110,44 @@ fn need_lib(d: &Dirs) -> Result<(), Refusal> {
 
 /// ライブラリの中に収まるアルバム（リンクで外を指すものは数えない＝locate_album・find.rs と同じ作法）
 fn contained_albums(d: &Dirs, albums: Vec<String>) -> Vec<String> {
+    contained_albums_with(d, albums, hide_os_inbox())
+}
+
+/// ★V234 (A-168 の 4): iOS のライブラリは `Documents` そのもの。メールの添付・AirDrop などで受け取ると、OS が `Documents/Inbox` を作って
+/// 写しを置く（アプリはそこに新しいファイルを作れない）。受け取れなかった物は、もう一度受け取れるように残す（V232 の決め）ので、
+/// その「Inbox」は作品のアルバムとして見せない（一覧・今のアルバム・復元の候補から外す）。名前も予約する（作る・名前を変えるで断る）。
+/// 中のファイルは消さない。iOS のときだけ（Android・PC のライブラリには OS の Inbox が無い）
+pub const HIDE_OS_INBOX: bool = cfg!(target_os = "ios");
+
+#[cfg(test)]
+thread_local! {
+    /// ★V235: 試験だけが iOS の形（Inbox を隠す・置き場にしない）を Windows・Mac・Linux で通すための切り替え（この試験のスレッドだけ）
+    pub static TEST_HIDE_OS_INBOX: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// ★V235: いま「Inbox」を隠して置き場にもしないか（iOS・または試験の切り替え）
+pub fn hide_os_inbox() -> bool {
+    #[cfg(test)]
+    {
+        HIDE_OS_INBOX || TEST_HIDE_OS_INBOX.with(|c| c.get())
+    }
+    #[cfg(not(test))]
+    {
+        HIDE_OS_INBOX
+    }
+}
+
+/// ★V234: OS の受け取りの置き場（`Inbox`）の名前か（大小を問わない＝ファイルの仕組みは大小を区別しない）
+pub fn is_os_inbox_album(name: &str) -> bool {
+    name.eq_ignore_ascii_case("Inbox")
+}
+
+/// ★V234: ライブラリの中に収まるアルバムだけ（hide なら OS の Inbox も外す）。試験から hide を渡せる形
+pub fn contained_albums_with(d: &Dirs, albums: Vec<String>, hide_os_inbox: bool) -> Vec<String> {
     let Ok(lib_c) = d.lib.canonicalize() else { return Vec::new() };
     albums
         .into_iter()
+        .filter(|a| !(hide_os_inbox && is_os_inbox_album(a)))
         .filter(|a| matches!(d.lib.join(a).canonicalize(), Ok(c) if c.starts_with(&lib_c) && c != lib_c))
         .collect()
 }

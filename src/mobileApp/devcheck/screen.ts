@@ -53,6 +53,14 @@ async function run(f: () => unknown): Promise<void> {
   try {
     await f();
   } catch (e) {
+    // ★V241e: 失敗の種類と場所を記録へ（英数字と記号だけ・作品名とパスを書かない）
+    const clean = (x: unknown) => String(x ?? "").replace(/[^\x20-\x7e]/g, "?").slice(0, 160);
+    const er = e as Error | undefined;
+    try {
+      lc(`log [V241e dev] run failed ${clean(er?.name)} ${clean(er?.message)} ${clean(er?.stack?.split("\n")[0])} ${clean(er?.stack?.split("\n")[1])}`);
+    } catch {
+      // 記録できなくても続ける
+    }
     notice(`できなかった: ${refusalText(e) === "error" ? "（詳しくはログ）" : refusalText(e)}`);
   }
 }

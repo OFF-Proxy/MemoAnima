@@ -1,6 +1,6 @@
 // ★生成物（scripts/gen_mobile_icons.ts）。手で直さない。src/mobile/icons/ の SVG か icons.json を直したら作り直す。
-// 元: src/mobile/icons/icons.json（新しい形 28・PC の形 53＝PC の src/icons/ から写した）。PC の束（src/icons/_bundle.ts）とは別
-export const MOBILE_NEW_ICON_IDS = ["layers","onion","stabilizer","more","add","post","heart","tool-options","restore","wobble","fold","unfold","sort","sound-off","tools-show","set-gesture","set-confirm","set-sync","info","hover-ring","hover-cross","g-pan-pinch","g-tap2","g-tap3","g-twist","g-tap4","g-long-press","undo-badge"] as const;
+// 元: src/mobile/icons/icons.json（新しい形 34・PC の形 53＝PC の src/icons/ から写した）。PC の束（src/icons/_bundle.ts）とは別
+export const MOBILE_NEW_ICON_IDS = ["layers","onion","stabilizer","more","add","post","heart","tool-options","restore","wobble","fold","unfold","sort","sound-off","tools-show","set-gesture","set-confirm","set-sync","info","hover-ring","hover-cross","g-pan-pinch","g-tap2","g-tap3","g-twist","g-tap4","g-long-press","undo-badge","shape-line","shape-rect","shape-ellipse","shape-rect-fill","shape-ellipse-fill","focus-exit"] as const;
 export const MOBILE_PC_ICON_IDS = ["pen","brush","eraser","shape","eyedrop","move","select","transform","warp","text","hand","undo","redo","copyprev","line-thicken","line-thin","tex-spray","tex-solid","save","export","camera","audio","import","prev","next","pause","skip-first","skip-last","loop","eye","eye-off","folder","pin","merge-down","trash","display","project","zoom","listen","folder-open","close","check","chev-left","chev-right","chev-up","chev-down","gear","clear","fill","play","tex-sand","focus","warn"] as const;
 export const MOBILE_ICON_IDS = [...MOBILE_NEW_ICON_IDS, ...MOBILE_PC_ICON_IDS] as const;
 export type MobileIconId = (typeof MOBILE_ICON_IDS)[number];
@@ -34,6 +34,12 @@ export const MOBILE_ICON_INNER: Record<MobileIconId, string> = {
   "g-tap4": "<circle cx=\"3.6\" cy=\"13\" r=\"1.8\" fill=\"currentColor\" stroke=\"none\"/><circle cx=\"7.9\" cy=\"12\" r=\"1.8\" fill=\"currentColor\" stroke=\"none\"/><circle cx=\"12.1\" cy=\"12\" r=\"1.8\" fill=\"currentColor\" stroke=\"none\"/><circle cx=\"16.4\" cy=\"13\" r=\"1.8\" fill=\"currentColor\" stroke=\"none\"/><path d=\"M3 7V4h3M14 4h3v3\"/>",
   "g-long-press": "<circle cx=\"10\" cy=\"11\" r=\"2.6\" fill=\"currentColor\" stroke=\"none\"/><circle cx=\"10\" cy=\"11\" r=\"6.6\" stroke-dasharray=\"2.6 2.2\"/>",
   "undo-badge": "<rect x=\"2.5\" y=\"6\" width=\"15\" height=\"8\" rx=\"4\"/><path d=\"M6.5 10h7\"/>",
+  "shape-line": "<path d=\"M4 16 16 4\"/>",
+  "shape-rect": "<rect x=\"3.5\" y=\"4.5\" width=\"13\" height=\"11\" rx=\"1\"/>",
+  "shape-ellipse": "<ellipse cx=\"10\" cy=\"10\" rx=\"6.8\" ry=\"5.6\"/>",
+  "shape-rect-fill": "<rect x=\"3.5\" y=\"4.5\" width=\"13\" height=\"11\" rx=\"1\" fill=\"currentColor\"/>",
+  "shape-ellipse-fill": "<ellipse cx=\"10\" cy=\"10\" rx=\"6.8\" ry=\"5.6\" fill=\"currentColor\"/>",
+  "focus-exit": "<path d=\"M7 3v4H3M17 7h-4V3M13 17v-4h4M3 13h4v4\"/>",
   "pen": "<path d=\"M4 16l1-4L14 3l3 3-9 9-4 1z\"/><path d=\"M12 5l3 3\"/>",
   "brush": "<path d=\"M2.5 17.5c.2-3.8 2-6 5.2-7l2.8 2.8c-1 3.2-3.2 5-8 4.2z\" fill=\"currentColor\" stroke=\"none\"/><path d=\"M10.2 11.3l6.3-6.3\" stroke-width=\"2.4\"/>",
   "eraser": "<path d=\"M4.5 12.5l7-7a1.5 1.5 0 0 1 2.1 0l3.4 3.4a1.5 1.5 0 0 1 0 2.1L12 16H8.5z\"/><path d=\"M8 9l6 6\"/><path d=\"M4 17h12\"/>",

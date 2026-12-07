@@ -20,15 +20,17 @@ export type PlaceId =
   | "leftColumn" // 左の列（広・ツール 11）
   | "toolRow" // ツールの段（中）
   | "toolRowGroup" // ツールの段のまとめたボタン（中・移動・範囲選択・変形・歪み＝§5-11）
-  | "toolList" // 下の帯のツールの札 → ツールの一覧（狭）
+  | "phoneToolRow" // ★V241d: スマホのツールの並び（8 つ＝ペン・消しゴム・塗り・図形・文字・範囲選択・スポイト・移動。狭はツールの箱・低は下のツールバー）
+  | "phoneToolFan" // ★V241d: ツールの並びの ▾ を押したまま上へはじく（ブラシ・変形・歪み・図形の種類）。ツールの設定にも同じ選び方がある
   | "rightColumn" // 右の列（広・保存・書き出し・その他・太さ・色・レイヤー・ツールの設定・表示）
   | "rightColumnSize" // 右の列「太さ」（広）
   | "topRow" // 上の段（中・元に戻す・やり直し・太さ）
   | "bottomBar" // 下の帯（取り消し・やり直し・再生・透かす・前後・コマの帯・＋・数・複写・ツールを隠す）
-  | "bottomBarSize" // 下の帯「太さ」（狭）
+  | "phoneSizePop" // ★V241d: 太さの小窓（スマホ・［太さ］をタップ）
   | "fileIsland" // ファイルの島（中）
   | "topRightSave" // 右上の保存（狭）
-  | "frameIsland" // コマの島（狭）
+  | "phoneFrameRow" // ★V241d: スマホの、コマの段（狭＝取り消し・やり直し・コマの帯・コマを足す・再生）と、低の上下のツールバーの同じ札
+  | "phoneHide" // ★V241d: ［ツールを隠す］（狭＝上の段の保存の左・低＝下のツールバーの右端〔利き手が左なら左端〕）
   | "selectBar" // 範囲選択の帯（広）
   | "selectGroupList" // まとめたボタンの一覧（範囲選択・中）
   | "selectSheet" // 範囲選択の帯（シート・狭）
@@ -41,7 +43,7 @@ export type PlaceId =
   | "toolOptionsSheet" // ツールの設定（シート・狭）
   | "layerMenu" // レイヤーのメニュー（いまの行をもう一度押す）
   | "displayPanel" // 表示のパネル（回転を 0° に戻す・左右反転・ミニプレビュー・大きさを戻す）
-  | "zoomBadge" // 倍率の札（狭・押すと fit）
+  | "zoomBadge" // ★V241d: ［全体を見る］（スマホ・全体でないときだけ出る・倍率つき）
   | "filmSwipe" // コマの帯をすべらせる
   // ジェスチャー（UI §5-8・親§6-3）
   | "gestureTap2"
@@ -94,14 +96,15 @@ const allAt = (at: PlaceId, since: Milestone): Pick<CommandPlace, "wide" | "medi
 });
 
 /** ツール 11（UI §7-1 の 1 行目） */
-const tool = (id: CommandId, grouped: boolean): CommandPlace => ({
+const tool = (id: CommandId, grouped: boolean, fan = false): CommandPlace => ({
   id,
   wide: p(["leftColumn", W]),
   medium: p([grouped ? "toolRowGroup" : "toolRow", M]),
-  narrow: p(["toolList", N]),
+  // ★V241d (REQ_mobile_m3_phone.md v0.6 §4-1): スマホはツールの並び（8 つ）。ブラシ・変形・歪みは、はじいて選ぶ（設定のシートにも同じ選び方）
+  narrow: fan ? p(["phoneToolFan", N], ["toolOptionsSheet", N]) : p(["phoneToolRow", N]),
 });
 /** 太さの 6 つ */
-const size = (id: CommandId): CommandPlace => ({ id, wide: p(["rightColumnSize", W]), medium: p(["topRow", M]), narrow: p(["bottomBarSize", N]) });
+const size = (id: CommandId): CommandPlace => ({ id, wide: p(["rightColumnSize", W]), medium: p(["topRow", M]), narrow: p(["phoneSizePop", N]) });
 /** 範囲選択の帯の 4 つ */
 const sel = (id: CommandId): CommandPlace => ({ id, wide: p(["selectBar", W]), medium: p(["selectGroupList", M]), narrow: p(["selectSheet", N]) });
 /** 広げたタイムラインとコマを長押しの帯（複製・さくじょ・コピー・はりつけ） */
@@ -115,7 +118,7 @@ const frameOp = (id: CommandId): CommandPlace => ({
 /** ★置き場の表（UI §7-1・`COMMANDS` の 60 と同じ並び。★V232: v2.0.1 の A-145 で 59 → 60） */
 export const COMMAND_PLACES: readonly CommandPlace[] = [
   tool("tool.pen", false),
-  tool("tool.brush", false),
+  tool("tool.brush", false, true),
   tool("tool.eraser", false),
   // ★V232 (A-145・v2.0.1): 押している間だけ消しゴム。ハードウェアキーボードの割り当てだけ（画面の札は無し・既定のキーも無し）
   { id: "tool.eraserHold", wide: none("keyboardOnly"), medium: none("keyboardOnly"), narrow: none("keyboardOnly"), since: "2.0.1" },
@@ -127,8 +130,8 @@ export const COMMAND_PLACES: readonly CommandPlace[] = [
   { id: "tool.hand", wide: none("twoFingerPan"), medium: none("twoFingerPan"), narrow: none("twoFingerPan") },
   tool("tool.move", true),
   tool("tool.select", true),
-  tool("tool.transform", true),
-  tool("tool.warp", true),
+  tool("tool.transform", true, true),
+  tool("tool.warp", true, true),
   // 太さ: 1 段ずつ変えるのはキーボードだけ（画面は 6 つを直接押す）
   { id: "pen.sizeDown", wide: none("keyboardOnly"), medium: none("keyboardOnly"), narrow: none("keyboardOnly") },
   { id: "pen.sizeUp", wide: none("keyboardOnly"), medium: none("keyboardOnly"), narrow: none("keyboardOnly") },
@@ -139,8 +142,8 @@ export const COMMAND_PLACES: readonly CommandPlace[] = [
   size("pen.size5"),
   size("pen.size6"),
   // 元に戻す・やり直し: 帯（中は上の段）と 2 本指・3 本指のタップ
-  { id: "edit.undo", wide: p(["bottomBar", W], ["gestureTap2", W]), medium: p(["topRow", M], ["gestureTap2", M]), narrow: p(["bottomBar", N], ["gestureTap2", N]) },
-  { id: "edit.redo", wide: p(["bottomBar", W], ["gestureTap3", W]), medium: p(["topRow", M], ["gestureTap3", M]), narrow: p(["bottomBar", N], ["gestureTap3", N]) },
+  { id: "edit.undo", wide: p(["bottomBar", W], ["gestureTap2", W]), medium: p(["topRow", M], ["gestureTap2", M]), narrow: p(["phoneFrameRow", N], ["gestureTap2", N]) },
+  { id: "edit.redo", wide: p(["bottomBar", W], ["gestureTap3", W]), medium: p(["topRow", M], ["gestureTap3", M]), narrow: p(["phoneFrameRow", N], ["gestureTap3", N]) },
   sel("edit.copy"),
   sel("edit.cut"),
   sel("edit.paste"),
@@ -167,16 +170,16 @@ export const COMMAND_PLACES: readonly CommandPlace[] = [
   // 設定: 描く画面のその他（M-2b-3 で設定の画面）・ライブラリの歯車（M-2c 以降のライブラリの画面）
   { id: "app.settings", wide: p(["moreMenu", M], ["libraryGear", M]), medium: p(["moreMenu", M], ["libraryGear", M]), narrow: p(["moreMenu", N], ["libraryGear", N]) },
   // コマ
-  { id: "frame.prev", wide: p(["bottomBar", W], ["filmSwipe", W]), medium: p(["bottomBar", M], ["filmSwipe", M]), narrow: p(["frameIsland", N]) },
-  { id: "frame.next", wide: p(["bottomBar", W], ["filmSwipe", W]), medium: p(["bottomBar", M], ["filmSwipe", M]), narrow: p(["frameIsland", N]) },
-  { id: "frame.add", wide: p(["bottomBar", W], ["timelineExpanded", M]), medium: p(["bottomBar", M]), narrow: p(["frameIsland", N]) },
+  { id: "frame.prev", wide: p(["bottomBar", W], ["filmSwipe", W]), medium: p(["bottomBar", M], ["filmSwipe", M]), narrow: p(["moreMenu", N]) },
+  { id: "frame.next", wide: p(["bottomBar", W], ["filmSwipe", W]), medium: p(["bottomBar", M], ["filmSwipe", M]), narrow: p(["moreMenu", N]) },
+  { id: "frame.add", wide: p(["bottomBar", W], ["timelineExpanded", M]), medium: p(["bottomBar", M]), narrow: p(["phoneFrameRow", N]) },
   frameOp("frame.duplicate"),
   frameOp("frame.delete"),
   frameOp("frame.copyPage"),
   frameOp("frame.pastePage"),
   { id: "frame.wobble", wide: p(["timelineExpanded", M]), medium: p(["timelineExpanded", M]), narrow: p(["timelineExpanded", N]) },
   // 再生と表示
-  { id: "play.toggle", wide: p(["bottomBar", W]), medium: p(["bottomBar", M]), narrow: p(["frameIsland", N]) },
+  { id: "play.toggle", wide: p(["bottomBar", W]), medium: p(["bottomBar", M]), narrow: p(["phoneFrameRow", N]) },
   { id: "play.loop", wide: p(["timelineHead", M]), medium: p(["timelineHead", M]), narrow: p(["timelineHead", N]) },
   {
     id: "view.zoomIn",
@@ -194,8 +197,8 @@ export const COMMAND_PLACES: readonly CommandPlace[] = [
   { id: "view.flip", ...all("displayPanel") },
   { id: "xform.peek", ...all("transformBar") },
   { id: "view.miniToggle", wide: p(["displayPanel", W]), medium: p(["displayPanel", M]), narrow: none("notOnNarrow") },
-  // キャンバスに集中 → ツールを隠す（下の帯の右端と 4 本指のタップ。スマホのボタンの置き場はスマホのシートのモックで決める）
-  { id: "view.focusToggle", wide: p(["bottomBar", W], ["gestureTap4", W]), medium: p(["bottomBar", M], ["gestureTap4", M]), narrow: p(["gestureTap4", N]) },
+  // キャンバスに集中 → ツールを隠す（下の帯の右端と 4 本指のタップ。★V241d: スマホは上の段〔狭〕・下のツールバー〔低〕の［ツールを隠す］）
+  { id: "view.focusToggle", wide: p(["bottomBar", W], ["gestureTap4", W]), medium: p(["bottomBar", M], ["gestureTap4", M]), narrow: p(["phoneHide", N], ["gestureTap4", N]) },
 ];
 
 /** ハードウェアキーボードの列（iPad のキーボードは M-2b-3 から）: PC の組み込みの割り当て（標準・左手向け）から作る */

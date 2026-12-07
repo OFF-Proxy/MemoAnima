@@ -3,7 +3,8 @@
   "_": "V220 (M-2b-1b・UI §3-5・docs/handoff/V220_icons/README.md): モバイルの画面のアイコンの一覧。new はこのフォルダの SVG（素材を 1 字も変えずに置いた）、pc は PC の src/icons/ の SVG を束に写して使う（PC のファイルは変えない）。束は scripts/gen_mobile_icons.ts が _bundle.ts に作る",
   "new": [
     "layers", "onion", "stabilizer", "more", "add", "post", "heart", "tool-options", "restore", "wobble", "fold", "unfold", "sort", "sound-off", "tools-show",
-    "set-gesture", "set-confirm", "set-sync", "info", "hover-ring", "hover-cross", "g-pan-pinch", "g-tap2", "g-tap3", "g-twist", "g-tap4", "g-long-press", "undo-badge"
+    "set-gesture", "set-confirm", "set-sync", "info", "hover-ring", "hover-cross", "g-pan-pinch", "g-tap2", "g-tap3", "g-twist", "g-tap4", "g-long-press", "undo-badge",
+    "shape-line", "shape-rect", "shape-ellipse", "shape-rect-fill", "shape-ellipse-fill", "focus-exit"
   ],
   "pc": [
     "pen", "brush", "eraser", "shape", "eyedrop", "move", "select", "transform", "warp", "text", "hand",

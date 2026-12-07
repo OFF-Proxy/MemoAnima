@@ -13,6 +13,8 @@
 #import <PhotosUI/PhotosUI.h>
 #import <AVFoundation/AVFoundation.h>
 #import <objc/runtime.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 
 // ---- Rust の口（ios_io.rs） ----
@@ -21,6 +23,21 @@ char *ma_rs_io_take(const char *json);
 /// 「このアプリで開く」で閉じているときに来た物（写した物の一覧の JSON）を、受け取りの印つきで一時の場所へ。数・-1＝まだ置き場が決まっていない
 int ma_rs_io_receive(const char *json);
 void ma_rs_io_free(char *s);
+/// ★V236 (A-178): 前に出たとき、Documents/Inbox に残った OS の写しの見回りを 1 回走らせる（写すのは Rust の別のスレッド）。
+///  1＝走らせた・0＝もう走っている・-1＝置き場がまだ
+int ma_rs_io_sweep_inbox(void);
+
+// ★V236 (A-179): 待ちの上限（数はここだけ）
+/// ④ 結果を JS へ返すとき、WKWebView が見つからなければこの間隔で試し直す
+static const double kMaIoDoneRetrySec = 0.5;
+/// ④ 試し直す回数（0.5 秒 × 20 ＝ 10 秒）。越えたら数だけ記録して捨てる
+static const int kMaIoDoneRetryMax = 20;
+/// ⑥ 写真 1 枚を受け取るまでの上限（iCloud の写真が取れないまま待ち続けない）。この間に読み込みが少しも進まなければ、その 1 枚を飛ばして
+///  数を知らせる。進んでいれば、もう 1 回ぶん待つ（何枚も選ぶと OS が順に取りに行くので、後ろの写真を進んでいる途中で飛ばさない）
+static const double kMaIoPhotoWaitSec = 60.0;
+/// ★V236 (A-178): 見回りの口が「置き場がまだ」を返したときの試し直し（起動の直後だけ・1 秒おきに 5 回まで）
+static const double kMaIoSweepRetrySec = 1.0;
+static const int kMaIoSweepRetryMax = 5;
 
 static WKWebView *maIoFindWeb(UIView *view) {
   if ([view isKindOfClass:[WKWebView class]]) return (WKWebView *)view;
@@ -43,6 +60,21 @@ static UIWindow *maIoWindow(void) {
   return nil;
 }
 
+/// ★V237（ビルド 7 の前のレビューの直す）: 結果を返す WKWebView を探す。まず今の窓（maIoWindow）、無ければ全部の場面の全部の窓。
+///  今の窓だけだと、鍵の窓が別の窓（一時的に出た窓など）のとき見つからず、10 秒で結果を捨てて JS が待ち続けた（選ぶ画面の待ちには上限が無い）
+static WKWebView *maIoAnyWeb(void) {
+  WKWebView *web = maIoFindWeb(maIoWindow());
+  if (web) return web;
+  for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+    if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+    for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+      web = maIoFindWeb(w);
+      if (web) return web;
+    }
+  }
+  return nil;
+}
+
 static UIViewController *maIoTop(void) {
   UIViewController *vc = maIoWindow().rootViewController;
   while (vc.presentedViewController) vc = vc.presentedViewController;
@@ -50,13 +82,28 @@ static UIViewController *maIoTop(void) {
 }
 
 /// 結果を JS へ（json は JS の式としてそのまま書ける JSON）。req は Rust が英数字と「-」だけに確かめている
-static void maIoDone(NSString *req, NSString *json) {
+///  ★V236 (A-179 の④): WKWebView が見つからなければ、黙って捨てずに 0.5 秒ごとに試し直す（上限 10 秒）。越えたら数だけ記録して捨てる
+static int maIoDoneDropped = 0;
+static void maIoDoneTry(NSString *req, NSString *json, int left) {
   dispatch_async(dispatch_get_main_queue(), ^{
-    WKWebView *web = maIoFindWeb(maIoWindow());
-    if (!web) return;
-    NSString *js = [NSString stringWithFormat:@"window.__mbIoDone && window.__mbIoDone('%@', %@);", req, json];
-    [web evaluateJavaScript:js completionHandler:nil];
+    WKWebView *web = maIoAnyWeb();
+    if (web) {
+      NSString *js = [NSString stringWithFormat:@"window.__mbIoDone && window.__mbIoDone('%@', %@);", req, json];
+      [web evaluateJavaScript:js completionHandler:nil];
+      return;
+    }
+    if (left <= 0) {
+      maIoDoneDropped++;
+      NSLog(@"[V236] io done dropped=%d", maIoDoneDropped);  // 数だけ（req・中身は書かない）
+      return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kMaIoDoneRetrySec * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+      maIoDoneTry(req, json, left - 1);
+    });
   });
+}
+static void maIoDone(NSString *req, NSString *json) {
+  maIoDoneTry(req, json, kMaIoDoneRetryMax);
 }
 
 /// 写した物を Rust へ渡して JS へ返す（裏の列で＝大きいファイルを写す間に画面を止めない）。tmp の写しは渡したあと消す
@@ -86,6 +133,20 @@ static NSString *maIoTmpDir(void) {
 // ★V232: 下で定める（選んだ物を 1MiB ずつ写す・門番）
 static long long maIoCopyBounded(NSURL *u, NSString *dst, long long max);
 
+/// ★V236 (A-179 の⑥): 写真 1 枚の待ちの見張り。上限の間に読み込みが進んでいなければ giveUp（進んでいれば、もう 1 回ぶん待つ）。
+///  isDone＝もう決まった（受け取った・飛ばした）か
+static void maIoPhotoWatch(NSProgress *prog, double last, BOOL (^isDone)(void), void (^giveUp)(void)) {
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kMaIoPhotoWaitSec * NSEC_PER_SEC)), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    if (isDone()) return;
+    double now = prog ? prog.fractionCompleted : 0;
+    if (prog && now > last) {
+      maIoPhotoWatch(prog, now, isDone, giveUp);
+      return;
+    }
+    giveUp();
+  });
+}
+
 @interface MAIoPicker : NSObject <UIDocumentPickerDelegate, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate>
 @property(nonatomic, copy) NSString *req;
 @property(nonatomic) BOOL answered;
@@ -114,10 +175,12 @@ static NSMutableSet<MAIoPicker *> *maIoLive;
     NSString *dst = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"%lu", (unsigned long)files.count]];
     NSError *err = nil;
     // ★V232（2 回目のレビュー）: 動かせないときに写す道も 1MiB ずつ（作品の門番 512MiB を超えたら途中で止める）
-    BOOL ok = [[NSFileManager defaultManager] moveItemAtURL:u toURL:[NSURL fileURLWithPath:dst] error:&err] ||
-              maIoCopyBounded(u, dst, 512LL * 1024 * 1024) >= 0;
+    BOOL moved = [[NSFileManager defaultManager] moveItemAtURL:u toURL:[NSURL fileURLWithPath:dst] error:&err];
+    long long copied = moved ? 0 : maIoCopyBounded(u, dst, 512LL * 1024 * 1024);
     if (scoped) [u stopAccessingSecurityScopedResource];
-    if (ok) [files addObject:@{@"path" : dst, @"name" : u.lastPathComponent ?: @""}];
+    if (moved || copied >= 0) [files addObject:@{@"path" : dst, @"name" : u.lastPathComponent ?: @""}];
+    // ★V234 (A-168 の 1): 門番を超えて止めた物は、黙って落とさず印だけ渡す（画面が「{n}件は大きすぎる」を出す）
+    else if (copied == -2) [files addObject:@{@"path" : @"", @"name" : u.lastPathComponent ?: @"", @"tooBig" : @YES}];
   }
   [self finish:files];
 }
@@ -154,19 +217,49 @@ static NSMutableSet<MAIoPicker *> *maIoLive;
     NSString *dst = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"%lu", (unsigned long)i++]];
     NSString *suggested = p.suggestedName ?: @"";
     dispatch_group_enter(g);
+    // ★V236 (A-179 の⑥): 1 枚ごとに上限。先に決まった方（受け取った・時間切れ）だけが数える（2 回 leave しない）
+    __block BOOL settled = NO;
+    NSObject *gate = [[NSObject alloc] init];
+    NSProgress *prog =
     [p loadFileRepresentationForTypeIdentifier:type
                              completionHandler:^(NSURL *url, NSError *error) {
+                               @synchronized(gate) {
+                                 if (settled) return;  // 時間切れのあとに届いた＝もう飛ばした（数えない・写さない）
+                                 settled = YES;
+                               }
                                // url はこの中だけ読める＝ここで写す
                                // ★V232（2 回目のレビュー）: 1MiB ずつ写す（門番を超えたら途中で止める）
-                               if (url && maIoCopyBounded(url, dst, 512LL * 1024 * 1024) >= 0) {
+                               long long copied = url ? maIoCopyBounded(url, dst, 512LL * 1024 * 1024) : -1;
+                               if (url && copied >= 0) {
                                  NSString *ext = url.pathExtension.length ? url.pathExtension : @"";
                                  NSString *name = ext.length && suggested.length ? [suggested stringByAppendingPathExtension:ext] : (url.lastPathComponent ?: @"");
                                  @synchronized(files) {
                                    [files addObject:@{@"path" : dst, @"name" : name}];
                                  }
+                               } else if (copied == -2) {
+                                 // ★V234 (A-168 の 1): 大きすぎた写真も印だけ渡す
+                                 @synchronized(files) {
+                                   [files addObject:@{@"path" : @"", @"name" : suggested, @"tooBig" : @YES}];
+                                 }
                                }
                                dispatch_group_leave(g);
                              }];
+    maIoPhotoWatch(prog, 0, ^BOOL {
+      @synchronized(gate) {
+        return settled;
+      }
+    }, ^{
+      @synchronized(gate) {
+        if (settled) return;
+        settled = YES;
+      }
+      [prog cancel];
+      // 飛ばした印だけ渡す（画面が「{n}枚は読み込めなかったので飛ばしました」を出す）。並びは今までどおり読み終えた順
+      @synchronized(files) {
+        [files addObject:@{@"path" : @"", @"name" : suggested, @"slow" : @YES}];
+      }
+      dispatch_group_leave(g);
+    });
   }
   dispatch_group_notify(g, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     [self finish:files];
@@ -212,7 +305,11 @@ void ma_io_pick(const char *ckind, int multiple, const char *creq) {
     } else if ([kind isEqualToString:@"image"]) {
       [types addObject:UTTypeImage];
     } else {
-      [types addObjectsFromArray:@[ UTTypeAudio, UTTypeMovie ]];
+      // ★V236 (部C): 音は mp3・wav・ogg だけ（PC の直の道と同じ）。動画と m4a は、PC では ffmpeg で音を抜く道なので、ここでは選ばせない。
+      //  拡張子と中身が違う物は、取ったあと中身で見分けて断る（画面が「対応形式は mp3 / wav / ogg です」を出す）
+      [types addObjectsFromArray:@[ UTTypeMP3, UTTypeWAV ]];
+      UTType *ogg = [UTType typeWithFilenameExtension:@"ogg" conformingToType:UTTypeAudio] ?: [UTType typeWithFilenameExtension:@"ogg"];
+      if (ogg) [types addObject:ogg];
     }
     UIDocumentPickerViewController *vc = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types asCopy:YES];
     vc.allowsMultipleSelection = multiple != 0;
@@ -228,6 +325,12 @@ void ma_io_pick(const char *ckind, int multiple, const char *creq) {
 
 /// ★共有シート。iPad は押したボタンから吹き出しで（x・y・w・h は WebView の中の座標＝CSS の px。無ければ真ん中）。
 ///  結果は window.__mbIoDone(req, "shared"|"cancelled"|"failed")。共有したファイルはすぐには消さない（24 時間の決まり）
+///  ★V241g (A-194): 時間だけで失敗と決めない。共有のシートは自分で表示を遅らせる（初めては中身の用意を待つ）ので、頼んだ直後も
+///  1 秒あとも「まだ出ていない・出ている途中でもない」姿のことがあり、前の形（1 秒たって出ていなければ "failed"）は、あとでシートが
+///  出るのに「うまくいきませんでした」を返していた（シミュレーターで、頼んでから出るまで 36 秒の記録がある）。頼んだ直後の姿では、
+///  断られたのか遅れているだけなのか見分けられない。"failed" は、頼む前に上の画面が出ている途中か閉じている途中（断られる形）か、
+///  60 秒たっても表示が始まらないときだけ。答えは 1 回だけ（answered）。
+///  記録（NSLog・作品の名前とパスは書かない）: どの道で決めたか・頼んでから出るまでの時間・頼んだ直後と 1 秒のときの姿（前の形なら失敗にしたか）
 void ma_io_share(const char *cpath, const char *creq, double x, double y, double w, double h) {
   NSString *path = [NSString stringWithUTF8String:cpath];
   NSString *req = [NSString stringWithUTF8String:creq];
@@ -235,16 +338,26 @@ void ma_io_share(const char *cpath, const char *creq, double x, double y, double
     UIViewController *top = maIoTop();
     WKWebView *web = maIoFindWeb(maIoWindow());
     if (!top) {
+      NSLog(@"[V241g share] failed by=no-top");
+      maIoDone(req, @"\"failed\"");
+      return;
+    }
+    // 断られる形: 上の画面が出ている途中・閉じている途中（maIoTop は一番上なので、ほかの画面を出していることは無い）
+    if (top.isBeingPresented || top.isBeingDismissed) {
+      NSLog(@"[V241g share] failed by=busy");
       maIoDone(req, @"\"failed\"");
       return;
     }
     UIActivityViewController *vc = [[UIActivityViewController alloc] initWithActivityItems:@[ [NSURL fileURLWithPath:path] ] applicationActivities:nil];
     __block BOOL answered = NO;
+    __block BOOL shown = NO;
+    CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
     vc.completionWithItemsHandler = ^(UIActivityType type, BOOL completed, NSArray *items, NSError *error) {
       if (answered) return;
       // シートの中の操作（「ファイルに保存」など）をやめただけのときは、シートは開いたまま＝まだ決めない
       if (type != nil && !completed && !error) return;
       answered = YES;
+      NSLog(@"[V241g share] %s by=sheet ms=%.0f", error ? "failed" : completed ? "shared" : "cancelled", (CFAbsoluteTimeGetCurrent() - t0) * 1000.0);
       maIoDone(req, error ? @"\"failed\"" : completed ? @"\"shared\"" : @"\"cancelled\"");
     };
     UIPopoverPresentationController *pop = vc.popoverPresentationController;
@@ -253,11 +366,24 @@ void ma_io_share(const char *cpath, const char *creq, double x, double y, double
       pop.sourceView = src;
       pop.sourceRect = (w > 0 && h > 0) ? CGRectMake(x, y, w, h) : CGRectMake(CGRectGetMidX(src.bounds), CGRectGetMidY(src.bounds), 1, 1);
     }
-    [top presentViewController:vc animated:YES completion:nil];
-    // 出せなかった（ほかの画面が出ている・閉じている途中）ときは、待たせずに "failed"
+    [top presentViewController:vc
+                      animated:YES
+                    completion:^{
+                      shown = YES;
+                      NSLog(@"[V241g share] presented ms=%.0f", (CFAbsoluteTimeGetCurrent() - t0) * 1000.0);
+                    }];
+    // 記録だけ: 頼んだ直後の姿（シートが表示を遅らせると、ここでは 3 つとも 0）
+    NSLog(@"[V241g share] asked taken=%d presenting=%d being=%d", top.presentedViewController == vc ? 1 : 0, vc.presentingViewController ? 1 : 0, vc.isBeingPresented ? 1 : 0);
+    // 記録だけ: 1 秒のときの姿（前の形は、ここで出ていなければ "failed" にしていた）
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-      if (!answered && !vc.presentingViewController && !vc.isBeingPresented) {
+      BOOL oldFail = !answered && !vc.presentingViewController && !vc.isBeingPresented;
+      NSLog(@"[V241g share] at1s shown=%d presenting=%d being=%d oldRuleWouldFail=%d", shown ? 1 : 0, vc.presentingViewController ? 1 : 0, vc.isBeingPresented ? 1 : 0, oldFail ? 1 : 0);
+    });
+    // 長い上限: 60 秒たっても表示が始まらない（出ていない・出ている途中でもない）ときだけ "failed"
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(60.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+      if (!answered && !shown && !vc.presentingViewController && !vc.isBeingPresented) {
         answered = YES;
+        NSLog(@"[V241g share] failed by=timeout60s");
         maIoDone(req, @"\"failed\"");
       }
     });
@@ -270,15 +396,17 @@ void ma_io_share(const char *cpath, const char *creq, double x, double y, double
 
 /// ★V232: u を dst へ 1MiB ずつ写す（dst は一時の場所の新しい名前）。戻り: 写した大きさ・-1＝読めない／書けない・-2＝max を超える。
 ///  失敗したら dst を消す（書きかけを残さない）。元には書かない
+///  ★V234 (A-168 の 2): dst は新しく作るときだけ書く（もうあれば -1・置き換えない＝O_EXCL）。消すのは自分で作った dst だけ（Rust の copy_bounded と同じ）
 static long long maIoCopyBounded(NSURL *u, NSString *dst, long long max) {
   NSFileManager *fm = [NSFileManager defaultManager];
   NSFileHandle *in = [NSFileHandle fileHandleForReadingFromURL:u error:nil];
   if (!in) return -1;
-  if (![fm createFileAtPath:dst contents:nil attributes:nil]) {
+  int fd = open(dst.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+  if (fd < 0) {
     [in closeAndReturnError:nil];
-    return -1;
+    return -1;  // 作れなかった（前からある・リンク）＝消さない
   }
-  NSFileHandle *out = [NSFileHandle fileHandleForWritingAtPath:dst];
+  NSFileHandle *out = [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES];
   long long n = 0;
   long long result = -1;
   if (out) {
@@ -301,6 +429,8 @@ static long long maIoCopyBounded(NSURL *u, NSString *dst, long long max) {
       if (![out writeData:chunk error:nil]) break;
     }
     [out closeAndReturnError:nil];
+  } else {
+    close(fd);  // ★V235: 包めなかったときも、自分で開いた fd を閉じる（閉じ忘れ）
   }
   [in closeAndReturnError:nil];
   if (result < 0) [fm removeItemAtPath:dst error:nil];
@@ -470,7 +600,9 @@ static NSMutableArray<NSURL *> *maIoLaunchUrls;
 static BOOL maIoIsOsInboxCopy(NSURL *u) {
   NSString *inbox = [[NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject] stringByAppendingPathComponent:@"Inbox"];
   NSString *p = u.URLByStandardizingPath.path;
-  if (!inbox.length || ![p hasPrefix:[inbox stringByAppendingString:@"/"]] || [p containsString:@"/../"]) return NO;
+  // ★V236 (A-178): 字の上の前置きの比べはしない。実機では Documents が `/var/…`、受け取りの URL が `/private/var/…` で来るので、
+  //  字では「Inbox の中」と分からない。下の「親の本当の場所が Inbox の本当の場所の中」で決める（ios_io.rs の real_places と同じ考え）
+  if (!inbox.length || !p.length || [p containsString:@"/../"]) return NO;
   NSDictionary *a = [[NSFileManager defaultManager] attributesOfItemAtPath:p error:nil];  // 最後のリンクは辿らない
   if (![a[NSFileType] isEqualToString:NSFileTypeRegular]) return NO;
   NSString *realInbox = [[NSURL fileURLWithPath:inbox] URLByResolvingSymlinksInPath].path;
@@ -485,8 +617,17 @@ static BOOL maIoIsOsInboxCopy(NSURL *u) {
 static BOOL maIoFlushing = NO;
 static void maIoFlushLaunch(void) {
   if (!maIoLaunchUrls.count || maIoFlushing) return;
+  // ★V236 (A-178): Documents/Inbox の中を指す URL はここでは扱わない（見回り＝ma_rs_io_sweep_inbox に任せる）。ここは Rust の鍵と控えを
+  //  通らないので、同じ 1 件を見回りと同時に扱うと 2 回入りうる。Inbox の写しを扱うのは Rust の鍵を持つ 2 つの道だけにする。
+  //  Inbox の外（「その場で開く」の URL）は今までどおり
+  NSMutableArray<NSURL *> *mine = [NSMutableArray array];
+  for (NSURL *u in [maIoLaunchUrls copy]) {
+    if (maIoIsOsInboxCopy(u)) [maIoLaunchUrls removeObject:u];
+    else [mine addObject:u];
+  }
+  if (!mine.count) return;
   maIoFlushing = YES;
-  NSArray<NSURL *> *urls = [maIoLaunchUrls copy];
+  NSArray<NSURL *> *urls = mine;
   // 大きいファイル（512MiB まで）を写すので、主の列から外す（終わったら主の列で知らせる）
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
   NSString *dir = maIoTmpDir();
@@ -506,7 +647,7 @@ static void maIoFlushLaunch(void) {
       break;
     }
     n += k;
-    if (k > 0 && maIoIsOsInboxCopy(u)) [[NSFileManager defaultManager] removeItemAtURL:u error:nil];
+    // ★V236: ここで OS の写しは消さない（Inbox の中の物はここへ来ない。消すのは Rust の receive_one だけ）
   }
   dispatch_async(dispatch_get_main_queue(), ^{
     maIoFlushing = NO;
@@ -558,6 +699,15 @@ static void maIoHookScene(UIScene *scene) {
   }));
 }
 
+/// ★V236 (A-178): 見回りを 1 回走らせる（Rust が別のスレッドで写す・受け取れた物があれば Rust が画面へ知らせる）。
+///  「置き場がまだ」（-1・起動の直後）のときだけ、少し待って試し直す。受け取れなかった物が残っても呼び直さない（次に前に出たとき）
+static void maIoSweepInbox(int tries) {
+  if (ma_rs_io_sweep_inbox() != -1 || tries >= kMaIoSweepRetryMax) return;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kMaIoSweepRetrySec * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    maIoSweepInbox(tries + 1);
+  });
+}
+
 @interface MAIoLaunch : NSObject
 @end
 @implementation MAIoLaunch
@@ -584,6 +734,8 @@ static void maIoHookScene(UIScene *scene) {
                                                   // 画面（JS）が読み込まれるまで少し待ってから（知らせを受ける口が要る。受け損ねても起動の受け取りで拾う）
                                                   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                                                     maIoFlushLaunch();
+                                                    // ★V236 (A-178): 起動の保険のあとで、Documents/Inbox の見回りを 1 回
+                                                    maIoSweepInbox(0);
                                                   });
                                                 }];
 }

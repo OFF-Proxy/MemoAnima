@@ -49,7 +49,13 @@ export function attachLibraryDev(d: DevToolsDeps): void {
   document.getElementById("v225-libdev")?.remove();
   const box = document.createElement("div");
   box.id = "v225-libdev";
-  box.setAttribute("style", "position:fixed;left:60px;top:0;display:flex;gap:2px;z-index:60;opacity:.5");
+  // ★V241e: スマホの縦では、上は時計と電池の帯（押せない）なので下に置く。横と iPad は今までどおり上
+  const placeBox = () => box.setAttribute("style", `position:fixed;left:60px;${window.innerWidth < 600 && window.innerHeight > window.innerWidth ? "bottom:calc(env(safe-area-inset-bottom, 0px) + 2px)" : "top:0"};display:flex;gap:2px;z-index:60;opacity:.5`);
+  placeBox();
+  const g = window as unknown as { __mbLibDevPlace?: () => void };
+  if (g.__mbLibDevPlace) window.removeEventListener("resize", g.__mbLibDevPlace);
+  g.__mbLibDevPlace = placeBox;
+  window.addEventListener("resize", placeBox);
   const add = (name: string, act: () => void) => {
     const b = document.createElement("button");
     b.textContent = name;
@@ -62,9 +68,72 @@ export function attachLibraryDev(d: DevToolsDeps): void {
   // ★V226 (H-1): 押せるものの当たりを数える（今の画面に見えているもの全部・48dp に足りないものを記録へ）
   // ★V227 (H-5): iOS は 44・Android は 48（UI §3-7）
   add("hits", () => devHits(d, document.documentElement.classList.contains("mb-android") ? 48 : 44));
+  // ★V241e: ライブラリの今を記録へ（部品の矩形・名前の入り方・操作の出し入れ・全画面）／表示言語を 1 つ先へ（写しのため）
+  add("lib", () => d.log(`[V241e dev] lib ${libraryDebug()}`.slice(0, 900)));
+  add("lang", () => void devNextLang(d));
   add("liblangs", () => void devLibrarySweep(d));
   add("libsizes", () => void devLibrarySizes(d));
+  // ★V241g (D-M3-30): 作品の札を長押しして運ぶ（本物の出来事の道＝globalInput → bindHold → dragStart・dragMove・dragEnd）。
+  //  シミュレーターの指は長押しのまま止めておけないので、確かめ画面の印のビルドだけ、出来事を組んで流す。
+  //  drag＝運び始めて 8 秒止める（写しのため）→ やめる（pointercancel＝何もしない）／dragmv＝落とし先の一覧の別のアルバムへ運んで離す（移る）／
+  //  dragout＝運び始めた所で離す（一覧の外＝何もしない）
+  add("drag", () => void devDrag(d, "hold"));
+  add("dragmv", () => void devDrag(d, "move"));
+  add("dragout", () => void devDrag(d, "out"));
   devAppend(box);
+}
+
+/** ★V241g: 作品の札（選んでいるもの・無ければ最初）を長押しして運ぶ出来事を流す。記録は指と一覧の矩形と重なり（名前は書かない） */
+async function devDrag(d: DevToolsDeps, mode: "hold" | "move" | "out"): Promise<void> {
+  const card = (document.querySelector(".mb-lib-card.mb-on") ?? document.querySelector(".mb-lib-card")) as HTMLElement | null;
+  if (!card) {
+    d.log("[V241g dev] drag no-card");
+    return;
+  }
+  const r = card.getBoundingClientRect();
+  const x = Math.round(r.left + r.width / 2);
+  const y = Math.round(r.top + r.height / 2);
+  const id = 4242;
+  const fire = (type: string, px: number, py: number, at: Element = document.elementFromPoint(px, py) ?? card) =>
+    at.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: "touch", isPrimary: true, clientX: px, clientY: py, button: 0, buttons: type === "pointerup" || type === "pointercancel" ? 0 : 1, bubbles: true, cancelable: true, composed: true }));
+  const wait = (ms: number) => new Promise((res) => setTimeout(res, ms));
+  fire("pointerdown", x, y, card);
+  await wait(750);
+  for (let i = 1; i <= 4; i++) {
+    fire("pointermove", x + i, y - i * 3);
+    await wait(40);
+  }
+  await wait(300);
+  const pop = document.querySelector(".mb-lib-pop:not([hidden])") as HTMLElement | null;
+  const pr = pop?.getBoundingClientRect();
+  const fx = x + 4;
+  const fy = y - 12;
+  const over = pr ? fx >= pr.left - 28 && fx <= pr.right + 28 && fy >= pr.top - 28 && fy <= pr.bottom + 28 : false;
+  d.log(`[V241g dev] drag finger=${fx},${fy} win=${window.innerWidth}x${window.innerHeight} pop=${pr ? `${Math.round(pr.left)},${Math.round(pr.top)},${Math.round(pr.width)}x${Math.round(pr.height)}` : "none"} nearFinger=${over ? 1 : 0}`);
+  if (mode === "hold") {
+    await wait(8000);
+    fire("pointercancel", fx, fy);
+  } else if (mode === "out") {
+    await wait(2500);
+    fire("pointerup", fx, fy);
+  } else {
+    const target = pop ? ([...pop.querySelectorAll(".mb-lib-album")] as HTMLElement[]).find((a) => !a.classList.contains("mb-on")) ?? null : null;
+    if (!target) {
+      d.log("[V241g dev] drag no-target");
+      fire("pointercancel", fx, fy);
+      return;
+    }
+    const tr = target.getBoundingClientRect();
+    const tx = Math.round(tr.left + tr.width / 2);
+    const ty = Math.round(tr.top + tr.height / 2);
+    for (let i = 1; i <= 8; i++) {
+      fire("pointermove", Math.round(fx + ((tx - fx) * i) / 8), Math.round(fy + ((ty - fy) * i) / 8));
+      await wait(40);
+    }
+    await wait(2500);
+    fire("pointerup", tx, ty);
+  }
+  doneTag("v241g-drag-done", mode);
 }
 
 /** ★V226 (H-1): 今の画面の押せるものの当たりを数えて記録へ（種類と大きさだけ・名前は書かない）。外（CDP）からも呼べるように口を置く */
@@ -124,6 +193,17 @@ function doneTag(name: string, text: string): void {
   done.textContent = text;
   done.setAttribute("style", "position:fixed;left:200px;top:2px;font:10px monospace;z-index:60;opacity:.6;pointer-events:none");
   devAppend(done);
+}
+
+/** ★V241e: 表示言語を 1 つ先へ進めて、ライブラリを組み直す（記録に、言語と名前の入り方） */
+async function devNextLang(d: DevToolsDeps): Promise<void> {
+  const { LANGS, setLang, getLang } = await import("../../i18n");
+  const i = LANGS.indexOf(getLang());
+  const next = LANGS[(i + 1) % LANGS.length];
+  setLang(next);
+  libraryDev().rebuild();
+  await settled();
+  d.log(`[V241e dev] lang ${next} over=${countOverflow(".mb-lib *").length} ${libraryDebug()}`.slice(0, 900));
 }
 
 /** 7 言語の数え（ライブラリ: 出した形・たたんだ形・浮かぶもの 3 つ／設定: ライブラリから開いた区分の全部） */
@@ -287,7 +367,11 @@ function devRepaintMeter(sc: WorkScreen): void {
   zb.id = "v221-devbar"; // ★V226: 当たりを数える間は隠す（下の帯の上に重なる）
   zb.className = "mb-ui"; // 描く画面の振り分け層が ui として通す（描かない）
   // ★V222: 下の帯のホームバーの空き（下 20）に置く（縦のファイルの島と重ねない）
-  zb.setAttribute("style", "position:fixed;left:120px;bottom:1px;display:flex;gap:2px;z-index:60;opacity:.5");
+  // ★V241b (D-6・V241 の★14): iPhone では下の安全域（ホームの帯）に重なって押せなかった＝下の安全域の上に置く（iPad は 0 なので今のまま）
+  zb.setAttribute("style", "position:fixed;left:calc(120px + env(safe-area-inset-left, 0px));bottom:calc(1px + env(safe-area-inset-bottom, 0px));display:flex;gap:2px;z-index:60;opacity:.5");
+  // ★V241d: スマホの大きさでは、下のツールの並び（縦）・下のツールバー（横）に重なって押し間違えるので、絵の場所の上の端に折り返して置く
+  if (window.innerWidth < 600 || window.innerHeight < 500)
+    zb.setAttribute("style", `position:fixed;left:calc(4px + env(safe-area-inset-left, 0px));right:calc(4px + env(safe-area-inset-right, 0px));top:${window.innerHeight < 500 ? "58px" : "calc(env(safe-area-inset-top, 0px) + 48px)"};display:flex;flex-wrap:wrap;gap:2px;z-index:60;opacity:.5`);
   const lb = document.createElement("button");
   lb.textContent = "langs";
   lb.ariaLabel = "v221-langs";
@@ -315,6 +399,170 @@ function devRepaintMeter(sc: WorkScreen): void {
     b.setAttribute("style", "font:9px monospace;padding:2px;margin:0");
     b.addEventListener("click", () => sc && sc > 0 && currentScreen()?.editor.mbDevZoom(sc, rot));
     zb.append(b);
+  }
+  // ★V241d (部E): スマホの格子を写しから測るための姿（倍率と位置を順に替える・絵の代わりに市松を出す）・当たりの数え（縦でも押せる所に）・
+  //  開発用の札を 90 秒隠す（写しに写り込まないように）
+  let gcase = 0;
+  let bcase = 0;
+  for (const [lab, act] of [
+    ["g", () => deps.log(`[V241d dev] ${sc.editor.mbDevGrid(gcase++)}`)],
+    ["b", () => deps.log(`[V241d dev] ${sc.editor.mbDevGrid(100 + bcase++)}`)],
+    ["g0", () => {
+      gcase = 0;
+      bcase = 0;
+      deps.log(`[V241d dev] ${sc.editor.mbDevGrid(-1)}`);
+    }],
+    // ★V242d (A-196 のレビュー): 札［b］の市松を描き直さずに、絵の回転（0・90・180・270）と左右反転を順に替える＝Android の寄りの向きを回した形でも測る
+    ["rot", () => {
+      const ed = sc.editor as unknown as { mbView: { scale: number; x: number; y: number; rotationDeg: number } | null; mbFlip: boolean; mbApplyView: (a: boolean) => void; mbBoxNow: () => { x: number; y: number; w: number; h: number; cols: number; rows: number; dpr: number; lag?: { x: number; y: number } } | null; mbArea: () => { x: number; y: number; w: number; h: number } | null };
+      if (!ed.mbView) return;
+      const steps: [number, boolean][] = [[90, false], [180, false], [270, false], [0, true], [90, true], [180, true], [270, true], [0, false]];
+      const now = steps.findIndex(([r, f]) => r === ((ed.mbView!.rotationDeg % 360) + 360) % 360 && f === ed.mbFlip);
+      const [rot, flip] = steps[(now + 1) % steps.length];
+      ed.mbView = { ...ed.mbView, rotationDeg: rot };
+      ed.mbFlip = flip;
+      ed.mbApplyView(false);
+      const b = ed.mbBoxNow();
+      const a = ed.mbArea();
+      deps.log(`[V241d dev] grid i=rot s=${ed.mbView.scale} at=c dpr=${window.devicePixelRatio} box=${b ? [b.x, b.y, b.w, b.h].join(",") : "-"} area=${a ? [a.x, a.y, a.w, a.h].join(",") : "-"} gridOn=0 cols=${b?.cols} rows=${b?.rows} rot=${rot} flip=${flip ? 1 : 0}${b?.lag ? ` lag=${b.lag.x} lagY=${b.lag.y}` : ""}`);
+    }],
+    ["hits", () => (document.querySelector('[aria-label="v225-hits"]') as HTMLElement | null)?.click()],
+    ["clean", () => {
+      const els = [...document.querySelectorAll<HTMLElement>("#v221-devbar, #v221-repaints, [aria-label^='v225-'], [aria-label^='v226-']")].map((e) => (e.parentElement && e.id === "" ? e.parentElement : e));
+      for (const e of els) e.style.visibility = "hidden";
+      setTimeout(() => els.forEach((e) => (e.style.visibility = "")), 90000);
+    }],
+  ] as const) {
+    const b = document.createElement("button");
+    b.textContent = lab;
+    b.ariaLabel = `v241d-${lab}`;
+    b.setAttribute("style", "font:9px monospace;padding:2px;margin:0");
+    b.addEventListener("click", act);
+    zb.append(b);
+  }
+  // ★V241f (部E): 角から縮めきる列の記録（絵を置くたびの姿を控え、止めたら 1 こまの動きの最大を記録へ）・絵の左上の角を画面の真ん中に置く（×4）・
+  //  2 本指のスクロールを右へ 60（合成のホイール）・低のパネルの頭の題の幅（7 言語 × レイヤー・その他・色・{ツール}の設定）
+  {
+    const ed = sc.editor as unknown as { tool: string; mbView: { scale: number; x: number; y: number; rotationDeg: number } | null; mbApplyView: (...a: unknown[]) => unknown; mbArea: () => { x: number; y: number; w: number; h: number } | null; mbOpenPanel: (p: string) => void; mbClosePanel: () => void; mbShape: string; mbFitLowTitles: () => void; runCoreCommand: (c: string) => void; mbDevRebuild: () => void; mbDevKeyState: () => string };
+    let rec: { scale: number; x: number; y: number }[] | null = null;
+    const orig = ed.mbApplyView.bind(ed);
+    ed.mbApplyView = (...a: unknown[]) => {
+      if (rec && ed.mbView) rec.push({ scale: ed.mbView.scale, x: ed.mbView.x, y: ed.mbView.y });
+      return orig(...a);
+    };
+    const add2 = (lab: string, act: () => void) => {
+      const b = document.createElement("button");
+      b.textContent = lab;
+      b.ariaLabel = `v241f-${lab}`;
+      b.setAttribute("style", "font:9px monospace;padding:2px;margin:0");
+      b.addEventListener("click", act);
+      zb.append(b);
+    };
+    add2("rec", () => {
+      if (!rec) {
+        rec = [];
+        deps.log("[V241f dev] rec start");
+        return;
+      }
+      const r = rec;
+      rec = null;
+      const ctr = (v: { scale: number; x: number; y: number }) => ({ x: v.x + 160 * v.scale, y: v.y + 120 * v.scale });
+      const moves = r.slice(1).map((v, i) => Math.hypot(ctr(v).x - ctr(r[i]).x, ctr(v).y - ctr(r[i]).y));
+      const max = moves.length ? Math.max(...moves) : 0;
+      const last = r[r.length - 1];
+      deps.log(`[V241f dev] rec frames=${r.length} max=${max.toFixed(1)} at=${moves.indexOf(max) + 1} end=${last ? `${last.scale.toFixed(4)},${last.x.toFixed(1)},${last.y.toFixed(1)}` : "-"} ${sc.editor.mbDevKeyState()}`.slice(0, 400));
+      deps.log(`[V241f dev] rec moves ${moves.map((m) => m.toFixed(0)).join(",")}`.slice(0, 900));
+    });
+    // ★V241g (部D): まとめて足すの小窓を出す（欄は手でタップしてキーボードを出す＝iOS はタップのときだけキーボードを出す）
+    add2("addf", () => sc.editor.mbDevAsk("addFrames"));
+    add2("corner", () => {
+      sc.editor.mbDevZoom(4, 0, { x: window.innerWidth / 2, y: window.innerHeight / 2 });
+      deps.log(`[V241f dev] corner ${sc.editor.mbDevKeyState()}`);
+    });
+    // 2 本指で縮めきる（トラックパッドのピンチ＝合成の Ctrl＋ホイール。2 本指と同じ決まり＝PhonePinch を通る）。軸は絵の場所の真ん中。記録しながら
+    add2("shrink", () => {
+      void (async () => {
+        const cv = document.querySelector(".mb-stage") as HTMLElement | null;
+        const a = ed.mbArea();
+        if (!cv || !a) return;
+        rec = [];
+        for (let i = 0; i < 90; i++) {
+          cv.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, clientX: a.x + a.w / 2, clientY: a.y + a.h / 2, deltaY: 3 }));
+          await new Promise((r) => requestAnimationFrame(() => r(null)));
+        }
+        await new Promise((r) => setTimeout(r, 800));
+        (document.querySelector('[aria-label="v241f-rec"]') as HTMLElement | null)?.click();
+      })();
+    });
+    add2("fit", () => {
+      (ed as unknown as { mbFitTween: () => void }).mbFitTween();
+      setTimeout(() => deps.log(`[V241f dev] fit ${sc.editor.mbDevKeyState()}`), 500);
+    });
+    add2("pan", () => {
+      const cv = document.querySelector(".mb-stage") as HTMLElement | null;
+      const a = ed.mbArea();
+      if (!cv || !a) return;
+      const before = ed.mbView ? { ...ed.mbView } : null;
+      for (let i = 0; i < 6; i++) cv.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, clientX: a.x + a.w / 2, clientY: a.y + a.h / 2, deltaX: -10, deltaY: 0 }));
+      setTimeout(() => deps.log(`[V241f dev] pan before=${before ? `${before.scale.toFixed(4)},${before.x.toFixed(1)},${before.y.toFixed(1)}` : "-"} after=${ed.mbView ? `${ed.mbView.scale.toFixed(4)},${ed.mbView.x.toFixed(1)},${ed.mbView.y.toFixed(1)}` : "-"} ${sc.editor.mbDevKeyState()}`.slice(0, 400)), 700);
+    });
+    // 表示言語を 1 つ先へ進めて組み直し、レイヤーのパネルを開く（写しのため）
+    add2("lang", () => {
+      void (async () => {
+        const { LANGS, setLang, getLang } = await import("../../i18n");
+        const next = LANGS[(LANGS.indexOf(getLang()) + 1) % LANGS.length];
+        setLang(next);
+        ed.mbDevRebuild();
+        await new Promise((r) => setTimeout(r, 60));
+        ed.mbOpenPanel("layer");
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const t = document.querySelector<HTMLElement>(".mb-panel .mb-panel-title");
+        deps.log(`[V241f dev] lang ${next} layer=${t ? `${t.scrollWidth}/${t.clientWidth}/${getComputedStyle(t).fontSize}` : "-"}`);
+      })();
+    });
+    add2("titles", () => {
+      void (async () => {
+        const { LANGS, setLang, getLang } = await import("../../i18n");
+        const { PH_GROUPS } = await import("../editor/phoneTools");
+        const frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 40))));
+        const lang0 = getLang();
+        const tool0 = ed.tool;
+        const tools = [...new Set(PH_GROUPS.flatMap((g) => g.members.map((m) => m.tool)))];
+        let cut = 0;
+        let n = 0;
+        for (const l of LANGS) {
+          setLang(l);
+          ed.mbDevRebuild();
+          await frame();
+          const rows: string[] = [];
+          const measure = async (name: string) => {
+            await frame();
+            const t = document.querySelector<HTMLElement>(".mb-panel .mb-panel-title");
+            if (!t) return;
+            n++;
+            const over = t.scrollWidth > t.clientWidth + 0.5;
+            if (over) cut++;
+            rows.push(`${name}=${t.scrollWidth}/${t.clientWidth}/${getComputedStyle(t).fontSize}${over ? "!" : ""}`);
+          };
+          for (const p of ["layer", "more", "color", "view"]) {
+            ed.mbOpenPanel(p);
+            await measure(p);
+            ed.mbClosePanel();
+          }
+          for (const tool of tools) {
+            ed.runCoreCommand(`tool.${tool}`);
+            ed.mbOpenPanel("toolset");
+            await measure(tool);
+            ed.mbClosePanel();
+          }
+          deps.log(`[V241f dev] titles ${l} shape=${ed.mbShape} ${rows.join(" ")}`.slice(0, 900));
+        }
+        setLang(lang0);
+        ed.mbDevRebuild();
+        ed.runCoreCommand(`tool.${tool0}`);
+        deps.log(`[V241f dev] titles done n=${n} cut=${cut}`);
+      })();
+    });
   }
   // ★V222 (■6): 部品の矩形を記録へ書く（UI テストが名前で探すと止まるので、記録から読む）と、描く画面が読む大きさを替える（区分の切り替え・案内）
   const lay = document.createElement("button");

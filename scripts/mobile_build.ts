@@ -29,7 +29,7 @@
 // ★チームの ID は APPLE_DEVELOPMENT_TEAM（無ければキーチェーンの開発用の証明書から導出）。画面にもファイルにも出さない。
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -577,6 +577,22 @@ export function patchConfigChanges(manifest: string, add: string[]): string | nu
 /** ★V224 (A-4): ひな形（tauri android init・CLI 2.12.4）の MainActivity.kt の中身（空白と改行を詰めた形）。これのときだけ置き換える */
 export const TEMPLATE_MAIN_ACTIVITY = "package com.arcana.memoanima import android.os.Bundle import androidx.activity.enableEdgeToEdge class MainActivity : TauriActivity() { override fun onCreate(savedInstanceState: Bundle?) { enableEdgeToEdge() super.onCreate(savedInstanceState) } }";
 
+/** ★V242b (A-191): 前の回の android-extra の MainActivity.kt の中身（squash した形）の SHA-256。字そのものは 1 万字を超えるので指紋で持つ
+ *  （同じ中身かどうかは字と同じ強さで分かる）。V226 の途中の 2 つ・V229 E・V229 F〜V237〜B7（76238a2）・V242。
+ *  ★MainActivity.kt を変えた回は、変える前の字の指紋をここに足す（v242b_smoke [B] が git の履歴の字を全部ここと突き合わせる） */
+export const PREVIOUS_MAIN_ACTIVITY_SHA256: readonly string[] = [
+  "424c718166ef9e1ef2076c3478d602778321f68e63438df320df573115414107", // V226（ad3651e4）
+  "20dcd9506ed0904d2011d5460bee964c93e896a9acf6f28f8ea27984f362fd34", // V226（1705939b）
+  "f141981ef096dbdd3ff068da6de5916efe5b0481facc10aef6cb2a111f3dc3a0", // V229 E（090487f0）
+  "cd380c8edf66115511d798cf786ba873ce68318fb4d89acd1134ded3ec0ea852", // V229 F・V237・B7（d8985e12・88839ebe・76238a2）
+  "e7cca71adc79e3c77de88182e12078431d670d32981f5a0627f271ad955caabe", // V242（537f0583）
+];
+
+/** squash した字の SHA-256 */
+export function squashedSha256(s: string): string {
+  return createHash("sha256").update(squash(s), "utf8").digest("hex");
+}
+
 /** ★V226 (T-1): 前の回（V224）の android-extra の MainActivity.kt の中身（空白と改行を詰めた形）。今ある gen/android がこれなら置き換えてよい */
 export const PREVIOUS_MAIN_ACTIVITIES: readonly string[] = [
   "package com.arcana.memoanima import android.os.Bundle import androidx.activity.OnBackPressedCallback import androidx.activity.enableEdgeToEdge class MainActivity : TauriActivity() { override fun onCreate(savedInstanceState: Bundle?) { enableEdgeToEdge() onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) { override fun handleOnBackPressed() { moveTaskToBack(true) } }) super.onCreate(savedInstanceState) } }",
@@ -592,8 +608,10 @@ export function squash(s: string): string {
 /** ★V224 (A-4): MainActivity.kt を android-extra のものにする。ひな形のまま（か、前の回に当てた中身）→ 置き換える・もう同じ → 何もしない・ほか → null（当てない＝止める） */
 export function patchMainActivity(current: string, ours: string): string | null {
   if (current === ours) return current;
+  if (squash(current) === squash(ours)) return ours; // ★V237: 説明（コメント）だけ違う＝同じ中身 → 今の字へ（説明を直しただけで組み立てが止まらない）
   if (squash(current) === TEMPLATE_MAIN_ACTIVITY) return ours;
   if (PREVIOUS_MAIN_ACTIVITIES.includes(squash(current))) return ours; // ★V226: 前の回に当てた中身 → 今の中身へ
+  if (PREVIOUS_MAIN_ACTIVITY_SHA256.includes(squashedSha256(current))) return ours; // ★V242b (A-191): V226 の途中〜B7〜V242 の中身 → 今の中身へ
   return null;
 }
 
@@ -720,7 +738,9 @@ export function androidTools(): AndroidTools {
     console.error(`見つからない: ${missing.join("・")}（Android Studio で入れたか、作者に聞く）`);
     process.exit(1);
   }
+  // ★V242b（レビュー F1）: アップロード鍵のパスワードは、どの道具の子にも既定では渡さない（署名の子にだけ、その場で足す）
   const env: NodeJS.ProcessEnv = { ...e, JAVA_HOME: java, ANDROID_HOME: sdk, NDK_HOME: ndk };
+  delete env.MEMOANIMA_UPLOAD_KEY_PASS;
   // 子の PATH の先頭に jbr の bin（Gradle と keytool が同じ Java を使う）
   const pathKey = Object.keys(env).find((k) => k.toLowerCase() === "path") ?? "PATH";
   env[pathKey] = [path.join(java, "bin"), env[pathKey] ?? ""].join(path.delimiter);
@@ -947,7 +967,9 @@ function buildAndroid(versionCode: string, devcheck: boolean, debug: boolean): v
     const ks = ensureTestKey(t);
     const senv = { ...t.env, MEMOANIMA_TEST_KEY_PASS: testKeyPass() };
     const aligned = `${out}.aligned`;
-    if (spawnSync(buildTool(t, "zipalign"), ["-f", "-p", "4", built, aligned], { encoding: "utf8" }).status !== 0) {
+    // ★V242b (A-4): .so を 16KB の境目に揃える（-P 16・Build-Tools 35 から）。確かめは checkApk の zipalign -c -P 16
+    requireBuildTools16k(t);
+    if (spawnSync(buildTool(t, "zipalign"), [...ZIPALIGN_16K, "-f", "4", built, aligned], { encoding: "utf8" }).status !== 0) {
       console.error("zipalign が失敗した");
       process.exit(1);
     }
@@ -972,6 +994,14 @@ function checkApk(t: AndroidTools, out: string, versionCode: string, devcheck: b
     for (const l of lines) console.log(`  ${l}`);
     if (v.status !== 0 || !lines.some((l) => /certificate DN: CN=MemoAnima Test$/.test(l))) {
       console.error("  ✗ apksigner verify が通らない・名義が CN=MemoAnima Test でない");
+      process.exit(3);
+    }
+    // ★V242b (A-4): 中の .so が 16KB の境目に揃っている（署名のあとの形で）
+    requireBuildTools16k(t);
+    const za = spawnSync(buildTool(t, "zipalign"), ["-c", ...ZIPALIGN_16K, "4", out], { encoding: "utf8" });
+    console.log(`  zipalign -c -P 16: ${za.status === 0 ? "○" : "✗"}`);
+    if (za.status !== 0) {
+      console.error("  ✗ APK の中の .so が 16KB の境目に揃っていない（zipalign -c -P 16）");
       process.exit(3);
     }
   }
@@ -1006,23 +1036,67 @@ export function undefinedSymbols(dynSyms: string): string[] {
   return out;
 }
 
+/** ★V242b (A-3 ③): 16KB のページ（Google Play・Android 15 以上を対象にするネイティブのコードを持つアプリ） */
+export const PAGE_16K = 0x4000;
+/** ★V242b (A-4): zipalign の 16KB の指定（.so の項目を 16KB の境目に置く・Build-Tools 35 から） */
+export const ZIPALIGN_16K = ["-P", "16"];
+/** ★V242b: 16KB の zipalign が使える Build-Tools の版の下限 */
+export const BUILD_TOOLS_16K_MAJOR = 35;
+/** ★V242b: 16KB の .so を見る ABI（Play が 16KB を求める 64 ビットの 2 つ＝この台本が組む 2 つ） */
+export const ABIS_16K = ["arm64-v8a", "x86_64"];
+
+/** ★V242b: Build-Tools の版の名前（36.0.0 など）が 16KB の zipalign に足りるか（純関数） */
+export function buildToolsSupports16k(version: string): boolean {
+  return (Number(version.split(/[.-]/)[0]) || 0) >= BUILD_TOOLS_16K_MAJOR;
+}
+
+function requireBuildTools16k(t: AndroidTools): void {
+  if (!buildToolsSupports16k(path.basename(t.buildTools))) {
+    console.error(`Build-Tools ${path.basename(t.buildTools)} は zipalign -P 16 を持たない（${BUILD_TOOLS_16K_MAJOR} 以上を Android Studio で入れる）`);
+    process.exit(1);
+  }
+}
+
+/** ★V242b (A-3 ③): `llvm-readelf -l --wide` の出力から、LOAD の段の Align（最後の欄）を拾う（純関数・検査が見本で叩く） */
+export function loadAlignments(programHeaders: string): number[] {
+  const out: number[] = [];
+  for (const l of programHeaders.split("\n")) {
+    const m = /^\s*LOAD\s.*\s(0x[0-9a-fA-F]+)\s*$/.exec(l);
+    if (m) out.push(parseInt(m[1], 16));
+  }
+  return out;
+}
+
+/** ★V242b (A-3 ③): LOAD の段が 1 つ以上あり、どれも 16KB 以上に揃っているか（純関数） */
+export function pageAligned16k(aligns: readonly number[]): boolean {
+  return aligns.length > 0 && aligns.every((a) => a >= PAGE_16K);
+}
+
+/** APK（lib/<abi>/）と AAB（base/lib/<abi>/）の中の libanimemo_lib.so の項目の名前から ABI を返す（違えば null） */
+export function soAbi(entryName: string): string | null {
+  return /^(?:base\/)?lib\/([^/]+)\/libanimemo_lib\.so$/.exec(entryName)?.[1] ?? null;
+}
+
 function checkSo(t: AndroidTools, apk: string, minSdk: number): void {
   const prebuilt = path.join(t.ndk, "toolchains", "llvm", "prebuilt");
   const host = existsSync(prebuilt) ? readdirSync(prebuilt)[0] : "";
   const readelf = path.join(prebuilt, host, "bin", `llvm-readelf${process.platform === "win32" ? ".exe" : ""}`);
   const tmp = mkdtempSync(path.join(os.tmpdir(), "memoanima-so-"));
   try {
-    let seen = 0;
+    const seen: string[] = [];
     for (const e of zipEntries(readFileSync(apk))) {
-      const m = /^lib\/([^/]+)\/(libanimemo_lib\.so)$/.exec(e.name);
-      if (!m) continue;
-      seen++;
-      const f = path.join(tmp, `${m[1]}.so`);
+      const abi = soAbi(e.name);
+      if (!abi) continue;
+      seen.push(abi);
+      const f = path.join(tmp, `${abi}.so`);
       writeFileSync(f, e.data);
       const und = undefinedSymbols(spawnSync(readelf, ["--dyn-syms", "--wide", f], { encoding: "utf8", maxBuffer: 256 << 20 }).stdout ?? "");
       const needed = [...(spawnSync(readelf, ["-d", f], { encoding: "utf8" }).stdout ?? "").matchAll(/\(NEEDED\)\s+Shared library: \[([^\]]+)\]/g)].map((x) => x[1]);
       const late = BIONIC_API30.filter((s) => und.includes(s));
-      console.log(`  ${m[1]}: 未定義の記号 ${und.length} 個・API 30 からの関数 ${late.length ? late.join(",") : "なし"}・NEEDED ${needed.join(",")}`);
+      // ★V242b (A-3 ③): LOAD の段の揃え（16KB のページ）
+      const aligns = loadAlignments(spawnSync(readelf, ["-l", "--wide", f], { encoding: "utf8", maxBuffer: 64 << 20 }).stdout ?? "");
+      const al16 = pageAligned16k(aligns);
+      console.log(`  ${abi}: 未定義の記号 ${und.length} 個・API 30 からの関数 ${late.length ? late.join(",") : "なし"}・NEEDED ${needed.join(",")}・LOAD の揃え ${aligns.map((a) => `0x${a.toString(16)}`).join(",") || "読めない"}（16KB ${al16 ? "○" : "✗"}）`);
       if (und.length === 0) {
         console.error("  ✗ 未定義の記号が 1 つも読めない（llvm-readelf が動いていない）");
         process.exit(3);
@@ -1031,9 +1105,18 @@ function checkSo(t: AndroidTools, apk: string, minSdk: number): void {
         console.error(`  ✗ 最小の API が ${minSdk} なのに、API 30 からの関数（${late.join(",")}）を未定義の記号に持つ（API 29 の端末で読み込めない）`);
         process.exit(3);
       }
+      if (ABIS_16K.includes(abi) && !al16) {
+        console.error(`  ✗ ${abi} の .so の LOAD の段が 16KB（0x${PAGE_16K.toString(16)}）に揃っていない（Google Play に上げられない）`);
+        process.exit(3);
+      }
     }
-    if (seen === 0) {
-      console.error("  ✗ APK に libanimemo_lib.so が無い");
+    if (seen.length === 0) {
+      console.error("  ✗ APK・AAB に libanimemo_lib.so が無い");
+      process.exit(3);
+    }
+    const missing = ABIS_16K.filter((a) => !seen.includes(a));
+    if (missing.length) {
+      console.error(`  ✗ libanimemo_lib.so が ${missing.join("・")} に無い`);
       process.exit(3);
     }
   } finally {
@@ -1041,7 +1124,411 @@ function checkSo(t: AndroidTools, apk: string, minSdk: number): void {
   }
 }
 
-function main(): void {
+// ---------------- Google Play の AAB（V242b） ----------------
+//   npx tsx scripts/mobile_build.ts android-upload-key            … アップロード鍵を作る（作者が 1 回だけ・上書きしない）
+//   npx tsx scripts/mobile_build.ts android-aab <versionCode>      … release の AAB を組み、アップロード鍵で署名して確かめる（印なしだけ）
+//   npx tsx scripts/mobile_build.ts android-aab-check <aab> <versionCode> … できた AAB を確かめ直す
+//   ★鍵の場所は環境変数 MEMOANIMA_UPLOAD_KEYSTORE か既定（ホームの下の .memoanima-upload-keys/memoanima-upload.p12）。リポジトリの中は断る。
+//    パスワードは環境変数 MEMOANIMA_UPLOAD_KEY_PASS か、端末のときだけ画面の問い（打った字を出さない）。子のプロセス（keytool・jarsigner）
+//    にだけ環境変数で渡し、引数・ファイル・ログには出さない。ビルド（Gradle・cargo）には渡さない。
+
+/** ★V242b: アップロード鍵の決まり（名義は要件 §0 の 21「アルカナ (arcana)」を英字の形で・本名を入れない） */
+export const UPLOAD_KEY = {
+  dname: "CN=arcana, O=MemoAnima",
+  alias: "memoanima-upload",
+  dirName: ".memoanima-upload-keys",
+  fileName: "memoanima-upload.p12",
+  keysize: "4096",
+  validityDays: "10000",
+  envKeystore: "MEMOANIMA_UPLOAD_KEYSTORE",
+  envAlias: "MEMOANIMA_UPLOAD_KEY_ALIAS",
+  envPass: "MEMOANIMA_UPLOAD_KEY_PASS",
+  /** 控えた証明書の SHA-256 の指紋（任意・あれば AAB の署名と突き合わせる＝同じ名義の別の鍵を止める） */
+  envCertSha256: "MEMOANIMA_UPLOAD_CERT_SHA256",
+} as const;
+
+/** ★V242b: 鍵の入れ物の場所（環境変数か既定）。純関数 */
+export function uploadKeystorePath(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string {
+  const v = env[UPLOAD_KEY.envKeystore];
+  return path.resolve(v && v.trim() ? v : path.join(home, UPLOAD_KEY.dirName, UPLOAD_KEY.fileName));
+}
+
+/** ★V242b: 鍵の別名（環境変数か既定）。純関数 */
+export function uploadKeyAlias(env: NodeJS.ProcessEnv = process.env): string {
+  const v = env[UPLOAD_KEY.envAlias];
+  return v && v.trim() ? v.trim() : UPLOAD_KEY.alias;
+}
+
+/** ★V242b: p がリポジトリ（repo）の中か（大小を問わない Windows・リンクは辿れる所まで辿る）。純関数に近い（実在すれば realpath） */
+export function insideRepo(p: string, repo = root): boolean {
+  const real = (x: string) => {
+    let cur = path.resolve(x);
+    const rest: string[] = [];
+    // 実在する一番深い親まで realpath（まだ無いファイルでも、親がリポジトリへのリンクなら中と分かる）
+    for (;;) {
+      try {
+        return path.join(realpathSync.native(cur), ...rest.reverse());
+      } catch {
+        const up = path.dirname(cur);
+        if (up === cur) return path.resolve(x);
+        rest.push(path.basename(cur));
+        cur = up;
+      }
+    }
+  };
+  const norm = (x: string) => (process.platform === "win32" ? x.toLowerCase() : x);
+  for (const [a, b] of [
+    [path.resolve(p), path.resolve(repo)],
+    [real(p), real(repo)],
+  ]) {
+    const rel = path.relative(norm(b), norm(a));
+    if (relInside(rel)) return true;
+  }
+  return false;
+}
+
+/** ★V242b（レビュー S1）: path.relative の答えが「中」か。`..keys` のように .. で始まる名前は中（.. そのもの・../ だけが外） */
+export function relInside(rel: string): boolean {
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !rel.startsWith("../") && !path.isAbsolute(rel));
+}
+
+/** ★V242b（レビュー S2）: Windows のネットワークの書き方（\\server\share・\\localhost\C$）。管理共有を通るとリポジトリの中を外と見誤るので、
+ *  鍵の場所には使わない（\\?\C:\・\\.\C:\ のローカルの長い書き方は許す）。純関数 */
+export function isUncPath(p: string): boolean {
+  return /^[\\/]{2}(?![?.][\\/][A-Za-z]:)/.test(p);
+}
+
+/** ★V242b (A-3 ①): 署名した人の名義の確かめ（純関数）。名義は UPLOAD_KEY.dname と同じ・ユーザー名を含まない */
+export function checkSignerOwner(owner: string | null, user = os.userInfo().username): string[] {
+  const bad: string[] = [];
+  if (owner === null) bad.push("署名した人の名義が読めない");
+  else {
+    if (owner !== UPLOAD_KEY.dname) bad.push(`署名した人の名義が「${owner}」（期待「${UPLOAD_KEY.dname}」。試しの鍵や別の鍵で署名した AAB は上げない）`);
+    if (user.length >= 3 && owner.toLowerCase().includes(user.toLowerCase())) bad.push("署名した人の名義にユーザー名が入っている");
+  }
+  return bad;
+}
+
+/** ★V242b: `keytool -printcert -jarfile` の出力から、署名した人（Signer #n）ごとの名義と SHA-256 の指紋を拾う（純関数） */
+export function parsePrintcert(out: string): { owner: string | null; sha256: string | null }[] {
+  const signers = out.split(/^Signer #\d+:/m).slice(1);
+  return signers.map((s) => ({
+    owner: /^\s*Owner:\s*(.+?)\s*$/m.exec(s)?.[1] ?? null,
+    sha256: /^\s*SHA256:\s*([0-9A-F:]+)\s*$/im.exec(s)?.[1] ?? null,
+  }));
+}
+
+/** ★V242b（レビュー F3）: `jarsigner -verify` の出力の問題（純関数）。自分で署名した鍵の「証明書の鎖」の警告だけは許す（Play のアップロード鍵は
+ *  自分で署名したもの）。署名の無い項目・壊れた項目・期限切れの警告は止める（-strict は鎖の警告でも落ちるので使わない） */
+export function jarVerifyProblems(status: number | null, out: string): string[] {
+  const bad: string[] = [];
+  if (status !== 0) bad.push(`jarsigner -verify の終了コード ${status}`);
+  if (!/^jar verified\.\s*$/m.test(out)) bad.push("jarsigner -verify が jar verified を出さない");
+  if (/unsigned entries|not signed|has expired|is not yet valid|not covered by the signature|invalid|tampered|modified/i.test(out.replace(/This jar contains entries whose certificate chain is invalid\. Reason: PKIX path building failed[^\n]*/g, ""))) bad.push("jarsigner -verify が警告を出した（署名の無い項目・期限・壊れた項目）");
+  return bad;
+}
+
+/** ★V242b（レビュー R1）: aapt2 の xmltree で application に android:debuggable が真（純関数） */
+export function xmlDebuggable(xmltree: string): boolean {
+  return /:debuggable\([^)]*\)=(?:\(type 0x12\))?0x(?!0+\b)[0-9a-fA-F]+/.test(xmltree);
+}
+
+/** ★V242b（レビュー R3）: 控えた指紋との突き合わせ（純関数）。控えが無ければ見ない＝空。区切りと大小は問わない */
+export function certMatches(expected: string | undefined, actual: string | null): boolean {
+  if (!expected || !expected.trim()) return true;
+  const n = (x: string) => x.replace(/[^0-9a-f]/gi, "").toUpperCase();
+  return actual !== null && n(expected) === n(actual);
+}
+
+/** ★V242b: zip の項目の名前から、jar の署名（META-INF の .SF・.RSA・.DSA・.EC）があるか（純関数） */
+export function hasJarSignature(entryNames: readonly string[]): boolean {
+  return entryNames.some((n) => /^META-INF\/[^/]+\.(?:SF|RSA|DSA|EC)$/i.test(n));
+}
+
+/** ★V242b: android-aab が受け付けない印（確かめ画面の印・debug を Google Play に出さない） */
+export const AAB_REFUSED_FLAGS = ["--devcheck", "--debug"];
+
+/** 端末のときだけ、打った字を出さずにパスワードを聞く */
+function askHidden(prompt: string): Promise<string> {
+  return new Promise((resolve) => {
+    const stdin = process.stdin;
+    process.stderr.write(prompt);
+    stdin.setRawMode(true);
+    stdin.resume();
+    stdin.setEncoding("utf8");
+    let buf = "";
+    const done = () => {
+      stdin.setRawMode(false);
+      stdin.pause();
+      stdin.removeListener("data", onData);
+      process.stderr.write("\n");
+    };
+    const onData = (chunk: string) => {
+      for (const c of chunk) {
+        if (c === "\r" || c === "\n") {
+          done();
+          resolve(buf);
+          return;
+        }
+        if (c === "\u0003") {
+          done();
+          console.error("やめました");
+          process.exit(130);
+        }
+        if (c === "\u007f" || c === "\b") buf = buf.slice(0, -1);
+        else buf += c;
+      }
+    };
+    stdin.on("data", onData);
+  });
+}
+
+/** ★V242b: アップロード鍵のパスワード（環境変数か、端末のときだけ画面の問い）。端末でなければ、何を足すかだけ言って止まる（値は出さない） */
+async function uploadKeyPass(confirm = false): Promise<string> {
+  const v = process.env[UPLOAD_KEY.envPass];
+  // ★V242b（レビュー F1）: 読んだら、この台本の環境から消す（env を指定しない子＝java -version・aapt2・readelf などに流さない）
+  delete process.env[UPLOAD_KEY.envPass];
+  if (v) return v;
+  if (!process.stdin.isTTY) {
+    console.error(`アップロード鍵のパスワードが無い: 環境変数 ${UPLOAD_KEY.envPass} に入れて走らせるか、端末から走らせて画面で打つ`);
+    process.exit(1);
+  }
+  const p = await askHidden("アップロード鍵のパスワード（打った字は出ません）: ");
+  if (!p) {
+    console.error("パスワードが空です");
+    process.exit(1);
+  }
+  if (confirm && (await askHidden("もう一度（確かめ）: ")) !== p) {
+    console.error("2 回のパスワードが違います（何も作っていません）");
+    process.exit(1);
+  }
+  if (confirm && p.length < 6) {
+    console.error("パスワードは 6 文字以上（keytool の決まり）");
+    process.exit(1);
+  }
+  return p;
+}
+
+/** ★V242b: jbr の道具の出力を英語にする（日本語の Windows では「jar が検証されました」「所有者:」になり、読めない） */
+export const JBR_EN = ["-J-Duser.language=en", "-J-Duser.country=US"];
+
+/** jbr の道具（keytool・jarsigner） */
+function jbrTool(t: AndroidTools, n: "keytool" | "jarsigner"): string {
+  return path.join(t.java, "bin", `${n}${process.platform === "win32" ? ".exe" : ""}`);
+}
+
+/** ★V242b: 子のプロセスへ渡す環境（ビルドの子＝パスワードを外す・署名の子＝パスワードだけ足す） */
+export function envWithoutUploadPass(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const e = { ...env };
+  delete e[UPLOAD_KEY.envPass];
+  return e;
+}
+
+/** 実在すれば realpath（無ければそのまま） */
+function realOrSelf(p: string): string {
+  try {
+    return realpathSync.native(p);
+  } catch {
+    return p;
+  }
+}
+
+/** 鍵の場所を決める（リポジトリの中なら止める） */
+function uploadKeystoreOrStop(): string {
+  const raw = process.env[UPLOAD_KEY.envKeystore] ?? "";
+  const ks = uploadKeystorePath();
+  if (isUncPath(raw) || isUncPath(ks) || isUncPath(realOrSelf(ks))) {
+    console.error(`アップロード鍵の場所がネットワークの書き方（\\\\…）になっている（${UPLOAD_KEY.envKeystore}）。この PC のドライブの場所を渡す`);
+    process.exit(1);
+  }
+  if (insideRepo(ks)) {
+    console.error(`アップロード鍵の場所がリポジトリの中を指している（${UPLOAD_KEY.envKeystore}）。リポジトリの外に置く`);
+    process.exit(1);
+  }
+  return ks;
+}
+
+/** ★V242b (A-2): アップロード鍵を作る（作者が 1 回だけ）。もうあれば何もしない（上書きしない）。
+ *  パスワードは環境変数か、この台本が隠した問いで 2 回聞く（レビュー F2: keytool に聞かせると、出力を受ける形では打った字が見えることがある）。
+ *  keytool には作るときも指紋を出すときも :env で渡す */
+async function androidUploadKey(): Promise<void> {
+  const t = androidTools();
+  const ks = uploadKeystoreOrStop();
+  const shown = ks.startsWith(os.homedir()) ? `~${ks.slice(os.homedir().length).split(path.sep).join("/")}` : "（環境変数で渡した場所）";
+  if (existsSync(ks)) {
+    console.error(`アップロード鍵はもうある（${shown}）。上書きしないので何もしません`);
+    process.exit(1);
+  }
+  const alias = uploadKeyAlias();
+  const pass = await uploadKeyPass(true);
+  mkdirSync(path.dirname(ks), { recursive: true });
+  const kenv = { ...t.env, [UPLOAD_KEY.envPass]: pass };
+  const a = [...JBR_EN, "-genkeypair", "-keystore", ks, "-storetype", "PKCS12", "-alias", alias, "-keyalg", "RSA", "-keysize", UPLOAD_KEY.keysize, "-validity", UPLOAD_KEY.validityDays, "-dname", UPLOAD_KEY.dname, "-storepass:env", UPLOAD_KEY.envPass, "-keypass:env", UPLOAD_KEY.envPass];
+  const r = spawnSync(jbrTool(t, "keytool"), a, { env: kenv, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
+  if (r.status !== 0 || !existsSync(ks)) {
+    console.error("アップロード鍵を作れなかった");
+    process.exit(1);
+  }
+  // 証明書の SHA-256 の指紋（秘密ではない）
+  const l = spawnSync(jbrTool(t, "keytool"), [...JBR_EN, "-list", "-v", "-keystore", ks, "-storetype", "PKCS12", "-alias", alias, "-storepass:env", UPLOAD_KEY.envPass], { env: kenv, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
+  const fp = /SHA256:\s*([0-9A-F:]+)/i.exec(l.stdout ?? "")?.[1] ?? "（読めなかった）";
+  console.log(`アップロード鍵を作った: ${shown}（名義 ${UPLOAD_KEY.dname}・RSA ${UPLOAD_KEY.keysize}・${UPLOAD_KEY.validityDays} 日・別名 ${alias}）`);
+  console.log(`  証明書の SHA-256 の指紋: ${fp}`);
+  console.log(`  ★この指紋を控えてください。android-aab を走らせるときに ${UPLOAD_KEY.envCertSha256} に入れると、別の鍵で署名した AAB を止めます`);
+  console.log("  ★鍵のファイルとパスワードを、別の所（パスワードの管理の道具・外の記録の媒体など）に控えてください。無くすと同じ鍵で上げられません");
+  console.log("  ★鍵のファイルをリポジトリ・クラウドの共有・チャットに置かないでください");
+}
+
+/** ★V242b (A-3 ②): AAB の base（manifest は proto の形）を、Build-Tools の aapt2 が読める「proto の形の APK」に包み直す（純関数）。
+ *  aapt2 は resources.pb がある zip を proto の形として読む＝dump badging・xmltree が APK と同じ形で出る（parseApkManifest をそのまま使える）。
+ *  bundletool は Gradle のキャッシュに部品の jar（実行の入口が無い）しか無く、新しく取りに行かないので使わない */
+export function aabProtoApk(entries: Iterable<{ name: string; data: Buffer }>): Buffer {
+  const files: [string, Buffer, 0 | 8][] = [];
+  for (const e of entries) {
+    if (!e.name.startsWith("base/") || e.name.endsWith("/")) continue;
+    const n = e.name.slice("base/".length);
+    if (n === "manifest/AndroidManifest.xml") files.push(["AndroidManifest.xml", e.data, 8]);
+    else if (n === "resources.pb" || n.startsWith("res/")) files.push([n, e.data, 8]);
+  }
+  if (!files.some(([n]) => n === "AndroidManifest.xml") || !files.some(([n]) => n === "resources.pb")) throw new Error("AAB の base に manifest か resources.pb が無い");
+  return makeZip(files);
+}
+
+/** ★V242b: AAB の項目の名前から、libanimemo_lib.so が入っている ABI（純関数） */
+export function aabNativeCode(entryNames: readonly string[]): string[] {
+  return [...new Set(entryNames.map(soAbi).filter((x): x is string => !!x))];
+}
+
+/** ★V242b (A-1): release の AAB を組み、アップロード鍵で署名して確かめる（印なしだけ） */
+async function buildAab(versionCode: string): Promise<void> {
+  // ★V242d (C-1): 鍵の場所とパスワードの確かめは、Android の道具を探すより前（道具の無い機械でも、鍵の場所の間違いとパスワードの無いことはすぐ分かる）
+  const ks = uploadKeystoreOrStop();
+  if (!existsSync(ks)) {
+    console.error(`アップロード鍵が無い（先に \`npx tsx scripts/mobile_build.ts android-upload-key\`・または ${UPLOAD_KEY.envKeystore} で場所を渡す）`);
+    process.exit(1);
+  }
+  const pass = await uploadKeyPass();
+  const t = androidTools();
+  describeTools(t);
+  const gen = path.join(root, "src-tauri", "gen", "android");
+  if (!existsSync(gen)) {
+    console.error("src-tauri/gen/android が無い（先に android-init）");
+    process.exit(1);
+  }
+  const icons = androidPostInit(gen);
+  console.log(`アイコン: src-tauri/icons/android の ${icons.length} 個を res/ に入れた`);
+  console.log(`android-extra（configChanges・MainActivity）: ${androidApplyExtra(gen)}`);
+  // ビルドの子にはパスワードを渡さない・確かめ画面の印を必ず外す
+  const env: NodeJS.ProcessEnv = { ...envWithoutUploadPass(t.env), CARGO_ENCODED_RUSTFLAGS: androidRustflags() };
+  delete env.RUSTFLAGS;
+  delete env.MEMOANIMA_MOBILE_DEVCHECK;
+  delete env.TAURI_CONFIG; // ★V242b（レビュー R3）: 外から build.features で確かめ画面の印を入れさせない
+  const cfgDir = mkdtempSync(path.join(os.tmpdir(), "memoanima-android-"));
+  const cfg = path.join(cfgDir, "versioncode.json");
+  writeFileSync(cfg, JSON.stringify({ bundle: { android: { versionCode: Number(versionCode) } } }));
+  const a = ["tauri", "android", "build", "--ci", "--aab", "--config", cfg, "--target", "x86_64", "--target", "aarch64"];
+  console.log(`== npx tauri android build --aab（release・versionCode ${versionCode}・x86_64＋aarch64・確かめ画面の印 なし・remap とリンクの指定は CARGO_ENCODED_RUSTFLAGS）==`);
+  const started = Date.now();
+  const status = runAndroid("npx", a, env);
+  rmSync(cfgDir, { recursive: true, force: true });
+  if (status !== 0) {
+    console.error(`ビルドが失敗しました（終了コード ${status}）`);
+    process.exit(1);
+  }
+  const built = newest(path.join(gen, "app", "build", "outputs", "bundle"), /\.aab$/, false);
+  if (!built || statSync(built).mtimeMs < started) {
+    console.error(built ? "できた AAB が古い（この回のビルドで作られていない）" : "できた AAB が見つからない");
+    process.exit(1);
+  }
+  // Gradle が出した AAB に署名が無いこと（あれば、どこかの鍵で署名されている＝止める）
+  if (hasJarSignature([...zipEntries(readFileSync(built))].map((e) => e.name))) {
+    console.error("Gradle が出した AAB にもう署名がある（署名の設定がどこかにある＝止める）");
+    process.exit(1);
+  }
+  const version = JSON.parse(readFileSync(path.join(root, "src-tauri", "tauri.conf.json"), "utf8")).version as string;
+  const dest = path.join(os.homedir(), "MemoAnima-aab");
+  mkdirSync(dest, { recursive: true });
+  const out = path.join(dest, `MemoAnima-${version}-vc${versionCode}.aab`);
+  rmSync(out, { force: true });
+  const senv = { ...envWithoutUploadPass(t.env), [UPLOAD_KEY.envPass]: pass };
+  const sg = spawnSync(
+    jbrTool(t, "jarsigner"),
+    ["-keystore", ks, "-storetype", "PKCS12", "-storepass:env", UPLOAD_KEY.envPass, "-keypass:env", UPLOAD_KEY.envPass, "-sigalg", "SHA256withRSA", "-digestalg", "SHA-256", "-signedjar", out, built, uploadKeyAlias()],
+    { env: senv, encoding: "utf8" }
+  );
+  if (sg.status !== 0 || !existsSync(out)) {
+    // jarsigner の出力にはパスワードは出ない（:env で渡す）。ホームだけ伏せて最後の数行
+    const h = os.homedir();
+    console.error(`${sg.stdout ?? ""}${sg.stderr ?? ""}`.split(h).join("~").split("\n").slice(-6).join("\n"));
+    console.error("jarsigner で署名できなかった（パスワード・別名・鍵の場所を確かめる）");
+    rmSync(out, { force: true });
+    process.exit(1);
+  }
+  console.log(`できたもの: ~/${path.relative(os.homedir(), out).split(path.sep).join("/")}`);
+  checkAab(t, out, versionCode);
+}
+
+/** ★V242b (A-3): できた AAB を確かめる（署名と名義・Manifest・.so の記号と 16KB・走査）。`android-aab-check` からも呼ぶ */
+function checkAab(t: AndroidTools, aab: string, versionCode: string): void {
+  const version = JSON.parse(readFileSync(path.join(root, "src-tauri", "tauri.conf.json"), "utf8")).version as string;
+  const env = envWithoutUploadPass(t.env);
+  const buf = readFileSync(aab);
+  const names = [...zipEntries(buf)].map((e) => e.name);
+  console.log(`AAB: ${buf.length} バイト・SHA-256 ${createHash("sha256").update(buf).digest("hex")}・項目 ${names.length} 個`);
+  // ① 署名
+  const v = spawnSync(jbrTool(t, "jarsigner"), [...JBR_EN, "-verify", aab], { env, encoding: "utf8" });
+  const vbad = jarVerifyProblems(v.status, `${v.stdout ?? ""}${v.stderr ?? ""}`);
+  console.log(`  jarsigner -verify: ${vbad.length === 0 ? "○ jar verified（警告は自分で署名した鍵の鎖だけ）" : "✗"}`);
+  const pc = spawnSync(jbrTool(t, "keytool"), [...JBR_EN, "-printcert", "-jarfile", aab], { env, encoding: "utf8" });
+  const signers = parsePrintcert(pc.stdout ?? "");
+  for (const s of signers) console.log(`  署名した人: ${s.owner ?? "（読めない）"}・証明書の SHA-256 の指紋 ${s.sha256 ?? "（読めない）"}`);
+  const expectFp = process.env[UPLOAD_KEY.envCertSha256];
+  const sbad = [
+    ...vbad,
+    ...(signers.length === 1 ? [] : [`署名した人が ${signers.length} 人（1 人であること）`]),
+    ...checkSignerOwner(signers[0]?.owner ?? null),
+    ...(certMatches(expectFp, signers[0]?.sha256 ?? null) ? [] : [`証明書の指紋が ${UPLOAD_KEY.envCertSha256} と違う（別の鍵で署名した）`]),
+  ];
+  console.log(`  控えた指紋との突き合わせ: ${expectFp ? (certMatches(expectFp, signers[0]?.sha256 ?? null) ? "○" : "✗") : `見ない（${UPLOAD_KEY.envCertSha256} が無い）`}`);
+  if (sbad.length) {
+    for (const b of sbad) console.error(`  ✗ ${b}`);
+    process.exit(3);
+  }
+  // ② Manifest（AAB の base を proto の形の APK に包み直し、Build-Tools の aapt2 で読む）
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "memoanima-aab-"));
+  let mf: ApkManifest;
+  let dumpOk = false;
+  let debuggable = true;
+  try {
+    const proto = path.join(tmp, "base-proto.apk");
+    writeFileSync(proto, aabProtoApk(zipEntries(buf)));
+    const bd = spawnSync(buildTool(t, "aapt2"), ["dump", "badging", proto], { encoding: "utf8", maxBuffer: 64 << 20 });
+    const xt = spawnSync(buildTool(t, "aapt2"), ["dump", "xmltree", "--file", "AndroidManifest.xml", proto], { encoding: "utf8", maxBuffer: 64 << 20 });
+    dumpOk = bd.status === 0 && xt.status === 0;
+    mf = { ...parseApkManifest(bd.stdout ?? "", xt.stdout ?? ""), nativeCode: aabNativeCode(names) };
+    debuggable = xmlDebuggable(xt.stdout ?? "");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+  console.log(`  Manifest（aapt2 ${path.basename(t.buildTools)}・proto の形）: ${JSON.stringify(mf)}`);
+  const minSdk = JSON.parse(readFileSync(path.join(root, "src-tauri", "tauri.android.conf.json"), "utf8")).bundle.android.minSdkVersion as number;
+  const bad = checkApkManifest(mf, versionCode, version, minSdk);
+  if (!dumpOk) bad.push("aapt2 dump（proto の形）が失敗した");
+  if (debuggable) bad.push("android:debuggable が真（debug の AAB は上げない）");
+  if (bad.length) {
+    for (const b of bad) console.error(`  ✗ ${b}`);
+    process.exit(3);
+  }
+  // ③ .so の記号と 16KB
+  checkSo(t, aab, minSdk);
+  // ④ 走査（確かめ画面の目印は 0 件であること）
+  if (!scanTarget(aab, false)) process.exit(2);
+  console.log("画面のファイル（いまの dist-mobile・AAB の中で縮めて入る。android-aab-check を単独で走らせたときは、その AAB を組んだときの物とは限らない）:");
+  if (!scanTarget(path.join(root, "dist-mobile"), false, DEVCHECK_JS_MARKERS, [PUBLIC_HANDLE(os.userInfo().username)])) process.exit(2);
+  console.log("AAB の確かめ: ○");
+}
+
+async function main(): Promise<void> {
   const [cmd, arg] = args;
   const flag = (f: string) => args.includes(f);
   if (cmd === "ios-init") return iosInit();
@@ -1065,6 +1552,24 @@ function main(): void {
     const t = androidTools();
     return checkApk(t, path.resolve(arg), args[2], flag("--devcheck"), flag("--debug"));
   }
+  // ★V242b: Google Play の AAB（release だけ・確かめ画面の印も debug も受け付けない）
+  if (cmd === "android-upload-key") return await androidUploadKey();
+  if (cmd === "android-aab") {
+    const refused = AAB_REFUSED_FLAGS.filter(flag);
+    if (refused.length) {
+      console.error(`android-aab は ${refused.join("・")} を受け付けない（Google Play に上げるのは release の印なしだけ）`);
+      process.exit(1);
+    }
+    if (!/^[1-9]\d{0,8}$/.test(arg ?? "") || args.length !== 2) {
+      console.log("usage: npx tsx scripts/mobile_build.ts android-aab <versionCode>（Google Play の versionCode・上げるたびに 1 つ上げる・最初は 1）");
+      process.exit(1);
+    }
+    return buildAab(arg);
+  }
+  if (cmd === "android-aab-check" && arg && /^[1-9]\d{0,8}$/.test(args[2] ?? "")) {
+    const t = androidTools();
+    return checkAab(t, path.resolve(arg), args[2]);
+  }
   if (cmd === "scan" && arg === "--selftest") process.exit(selftest() ? 0 : 1);
   if (cmd === "scan" && arg) {
     const t = path.resolve(arg);
@@ -1072,8 +1577,13 @@ function main(): void {
     const front = statSync(t).isDirectory() && !t.endsWith(".app");
     process.exit(scanTarget(t, flag("--devcheck") ? true : flag("--no-devcheck") ? false : null, front ? DEVCHECK_JS_MARKERS : DEVCHECK_MARKERS, front ? [PUBLIC_HANDLE(os.userInfo().username)] : []) ? 0 : 2);
   }
-  console.log("usage: ios-init | ios <ビルド番号> [--devcheck] [--sim] | android-init | android <versionCode> [--devcheck] [--debug] | scan <file|folder> [--devcheck|--no-devcheck] | scan --selftest");
+  console.log("usage: ios-init | ios <ビルド番号> [--devcheck] [--sim] | android-init | android <versionCode> [--devcheck] [--debug] | android-upload-key | android-aab <versionCode> | android-aab-check <aab> <versionCode> | scan <file|folder> [--devcheck|--no-devcheck] | scan --selftest");
   process.exit(1);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((e) => {
+    console.error(`止まりました: ${e instanceof Error ? e.message.split(os.homedir()).join("~") : "?"}`);
+    process.exit(1);
+  });
+}

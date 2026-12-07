@@ -157,8 +157,9 @@ export function clockBusy(coreBlocked: boolean, drawing: boolean): boolean {
 // ---------------- 裏に回る順（D-3） ----------------
 
 export interface SuspendSteps<R> {
-  /** ① 振り分け層: 描いている線をそこまでで確定・ジェスチャーはそこで止める・その接触の残りは捨てる */
-  interrupt(): void;
+  /** ① 振り分け層: 描いている線をそこまでで確定・ジェスチャーはそこで止める・その接触の残りは捨てる
+   *  （★V234 (A-169): 手のひらの取り消しを待っている線の確定を待てるよう、Promise も受ける） */
+  interrupt(): void | Promise<void>;
   /** ② コア: 1 ドット動かすのまとめと全レイヤーの束を確定 */
   otherOperationStarted(): void;
   /** ③ 時計: 書いている途中なら待って、変わっていれば書く（このときの便は workForBackground の姿） */
@@ -167,7 +168,7 @@ export interface SuspendSteps<R> {
 
 /** ★裏に回る（この順で） */
 export async function suspendSequence<R>(s: SuspendSteps<R>): Promise<R> {
-  s.interrupt();
+  await s.interrupt(); // ★V234 (A-169): 手のひらの取り消しを待っている線の確定を待つ（便より先）
   s.otherOperationStarted();
   return s.suspendClock();
 }

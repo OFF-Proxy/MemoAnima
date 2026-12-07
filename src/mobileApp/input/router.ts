@@ -37,6 +37,8 @@ export const INPUT_TUNING = {
   /** ★V234 (A-156): この数より多くない指で触れている間だけ、拡大・移動に入る（3 本以上が同時に触れた接触は、離すまで入らない）。
    *  戻し方: Infinity にする（決まりを外す） */
   zoomMaxFingers: 2,
+  /** ★V234 (A-169): 裏に回るとき、手のひらの取り消しの終わりを待つ上限（ms）。越えたら前と同じく待ちの線を捨てて進む（便を止めない） */
+  backgroundWaitMs: 500,
   /** タップ: どの指の動きもこの中（pt＝画面の座標） */
   tapSlopPt: 10,
   /** 長押しのスポイト: 動きがこの中のまま設定の時間がたつ（pt） */
@@ -432,6 +434,33 @@ export class InputRouter {
     if (this.strokeId !== null && !this.penWait) this.sink.modifiersChanged(m);
   }
 
+  /** ★V234 (A-169): 裏に回る（だけ）。手のひらの取り消しを待っている線は、そこまでで終わりを決め、取り消しが終わってから確定する
+   *  （待ちを捨てない＝裏に回る便に、その線が入る）。そのあとは interrupt と同じ。閉じる・替えるは interrupt（待ちの線は捨てる＝前のまま） */
+  finishForBackground(): Promise<void> {
+    // ★V235（2 回目のレビューの止める）: 裏に回る知らせが重なったとき（待ちの 500ms の間に、前に出て、また裏に回る等）、2 つ目がすぐ interrupt へ進むと、
+    //  1 つ目が確定を待っている線を捨ててしまう。進んでいる待ちがあれば、それを分け合う
+    if (this.bgFinishing) return this.bgFinishing;
+    const p = this.finishForBackground0().finally(() => {
+      if (this.bgFinishing === p) this.bgFinishing = null;
+    });
+    this.bgFinishing = p;
+    return p;
+  }
+  private bgFinishing: Promise<void> | null = null;
+  private async finishForBackground0(): Promise<void> {
+    const w = this.penWait;
+    if (w) {
+      const c = this.contacts.get(w.id);
+      if (c?.hold) this.resolveHold(c, Infinity, true);
+      if (!w.end) w.end = c?.last ?? w.samples[w.samples.length - 1] ?? null;
+      // ★独立レビューの直す 1: 取り消しが解けない（眠ったコマを起こせなかった等）ときも便を止めない＝上限で打ち切って前の形（捨てる）へ
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      await Promise.race([this.idle(), new Promise<void>((r) => (timer = setTimeout(r, INPUT_TUNING.backgroundWaitMs)))]);
+      if (timer) clearTimeout(timer);
+    }
+    this.interrupt();
+  }
+
   /** ★裏に回る・作品を閉じる・替える（§5-5 の 14・§5-7）: 描いている線をそこまでで確定し、ジェスチャーはそこまでで止め、
    *  いまの接触の残りは全部捨てる */
   interrupt(): void {
@@ -576,6 +605,9 @@ export class InputRouter {
       g.joined++;
       g.lastDownT = e.timeStamp;
       g.peak = Math.max(g.peak, this.liveGestureContacts(g).length);
+      // ★V241b (A-156 の残り・指示書の決め): 拡大を始めたあとで触れている指が 3 本以上になったら、そこまでの拡大を戻し（revert）、
+      //  全部の指が離れるまで動かさない・タップにもしない（3 本以上で拡大する操作は無い。止め方は cancelGesture と同じ）
+      if (g.engaged && g.peak > INPUT_TUNING.zoomMaxFingers) this.stopGestureForPeak(g);
       return "consumed";
     }
     const others = [...this.contacts.values()].filter((o) => o.id !== c.id && (o.role === "pending" || o.role === "idle"));
@@ -891,6 +923,14 @@ export class InputRouter {
     g.cancelled = true;
     g.moved = true;
     if (!g.engaged) return;
+    g.engaged = false;
+    this.view.gesture({ ...(g.last ?? this.gestureAt(g)), phase: "revert" });
+  }
+
+  /** ★V241b (A-156 の残り): 拡大の途中で 3 本目が触れた。動く前に戻し、離すまで動かさない・タップにしない（peak が上限を超えたままなので
+   *  engageIfMoved も入らない） */
+  private stopGestureForPeak(g: Gesture): void {
+    g.moved = true;
     g.engaged = false;
     this.view.gesture({ ...(g.last ?? this.gestureAt(g)), phase: "revert" });
   }

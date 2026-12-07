@@ -575,3 +575,20 @@ fn recover_refuses_bak_link_to_other_work() {
     assert!(fs::symlink_metadata(a.join("restore.memoanima")).is_err(), "戻した");
     println!("V224-FILELINK checked");
 }
+
+// V234 部B（A-168 の 4）: iOS では OS の受け取りの置き場「Inbox」をアルバムとして見せない（中は消さない）・名前を予約する
+#[test]
+fn v234_os_inbox_is_hidden_on_ios_and_kept() {
+    let t = T::new("v234inbox");
+    t.album("未分類");
+    let inbox = t.album("Inbox");
+    fs::write(inbox.join("受け取れなかった.memoanima"), b"x").unwrap();
+    let albums = vec!["Inbox".to_string(), "未分類".to_string()];
+    assert_eq!(library::contained_albums_with(&t.d, albums.clone(), true), vec!["未分類".to_string()], "iOS: 一覧から外す");
+    assert_eq!(library::contained_albums_with(&t.d, albums, false), vec!["Inbox".to_string(), "未分類".to_string()], "iOS でなければ今までどおり");
+    assert!(library::is_os_inbox_album("Inbox") && library::is_os_inbox_album("inbox") && library::is_os_inbox_album("INBOX"));
+    assert!(!library::is_os_inbox_album("Inbox2") && !library::is_os_inbox_album("受信箱") && !library::is_os_inbox_album(" Inbox"));
+    assert!(inbox.join("受け取れなかった.memoanima").exists(), "中のファイルは消さない");
+    // この試験は Mac・Windows・Linux で走る＝予約はしない（iOS だけ）。今までどおり作れる
+    assert_eq!(library::HIDE_OS_INBOX, cfg!(target_os = "ios"));
+}

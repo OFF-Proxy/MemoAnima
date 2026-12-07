@@ -383,7 +383,11 @@ pub fn import_zip_with(d: &Dirs, zip: &Path, album: &str, fallback: &str, work_d
 
 /// zip の一番上のフォルダのアルバム（在ればそれ・無ければ作る＝作ったものを覚える）
 fn album_for(d: &Dirs, raw: &str, created: &mut Vec<String>) -> Result<(String, PathBuf), Refusal> {
-    let a = names::new_album_name(raw)?;
+    let mut a = names::new_album_name(raw)?;
+    // ★V235（独立レビューの止める 3）: iOS では zip の「Inbox」のフォルダを OS の受け取りの置き場へ入れない（予約名と同じく `_` を付けた名前に）
+    if super::library::hide_os_inbox() && super::library::is_os_inbox_album(&a) {
+        a.push('_');
+    }
     if let Some(real) = names::resolve_album(&d.lib, &a).map_err(|e| io_refusal(&e))? {
         return locate_album(d, &real);
     }

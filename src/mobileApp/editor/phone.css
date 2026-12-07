@@ -1,0 +1,653 @@
+/* V241d (M-3・要件 docs/REQ_mobile_m3_phone.md v0.6 §4・§3-4・§3-5・ボード docs/handoff/V241d_boards/):
+   スマホ（狭＝縦・低＝横）の描く画面の見た目のうち、狭と、狭と低で同じ部品。低だけの置き方は low.css。
+   ★色は mobile.css の変数だけ。線 2px・硬い影なし・角はボタンと欄 8／小窓とシート 12／札 6（REQ_look_shape.md・D-M3-21。
+     ボードのピル型・細い線は写さない。丸いボタンとつまみは丸のまま）。
+   ★位置の数（上の段の高さ・下のまとまりの上端と高さ・札・小窓・シート・［全体を見る］・地図）は JS が書く（数は editor/phone.ts）。
+   ★広（.mb-shape-wide）と中（.mb-shape-medium）の見た目は変えない: ここの決まりは、スマホだけの入れ物（.mb-ph*）と
+     .mb-phone-shape／.mb-shape-narrow の下にだけ効く。頭の 2 つ（札の名前・太さの数字）は、広と中では出さない。 */
+
+/* ---------------- 広と中では出さないもの ---------------- */
+.mb-bb-name,
+.mb-size-num {
+  display: none;
+}
+.mb-phtop,
+.mb-phbottom,
+.mb-phchip,
+.mb-phzoom,
+.mb-phmap,
+.mb-phpop,
+.mb-phfan,
+.mb-phshow {
+  display: none;
+}
+
+/* ---------------- スマホで使わない入れ物 ---------------- */
+.mb-phone-shape .mb-left,
+.mb-phone-shape .mb-sizes,
+.mb-phone-shape .mb-panels,
+.mb-phone-shape .mb-file,
+.mb-phone-shape .mb-top,
+.mb-phone-shape .mb-toolrow,
+.mb-phone-shape .mb-strip,
+.mb-phone-shape .mb-list,
+.mb-phone-shape .mb-menu,
+.mb-phone-shape .mb-bar {
+  display: none;
+}
+
+/* ---------------- 上の段（狭）・上と下のツールバー（低）の共通の形 ---------------- */
+.mb-phone-shape .mb-phtop,
+.mb-phone-shape .mb-phbottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  box-sizing: border-box;
+  background: var(--paper2);
+  transition: opacity 0.22s;
+}
+.mb-phone-shape .mb-phtop {
+  top: 0;
+  display: flex;
+  align-items: center;
+  border-bottom: 2px solid var(--line);
+}
+.mb-phone-shape .mb-phbottom {
+  display: block;
+  border-top: 2px solid var(--line);
+}
+.mb-phspace {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ---------------- ツールバーのボタン（当たり 44×44・見た目は中の 36） ---------------- */
+.mb-phone-shape .mb-phtop .mb-btn,
+.mb-phone-shape .mb-phbottom .mb-btn,
+.mb-phone-shape .mb-phpop .mb-phb {
+  position: relative;
+  isolation: isolate;
+  width: 44px;
+  min-width: 44px;
+  height: 44px;
+  padding: 0;
+  flex: none;
+  border-color: transparent;
+  background: transparent;
+  color: var(--ink);
+}
+.mb-phone-shape .mb-phtop .mb-btn > .mb-tool-name,
+.mb-phone-shape .mb-phtop .mb-btn > .mb-bb-text,
+.mb-phone-shape .mb-phbottom .mb-btn > .mb-bb-name,
+.mb-phone-shape .mb-phbottom .mb-btn > .mb-bb-text {
+  display: none;
+}
+/* 見た目の箱（当たりより 4 ずつ内側）。選んでいるもの・開いているもの・保存・再生だけ色が付く */
+.mb-phone-shape .mb-phtop .mb-btn::after,
+.mb-phone-shape .mb-phbottom .mb-btn::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  z-index: -1;
+  border: 2px solid transparent;
+  border-radius: 8px;
+  box-sizing: border-box;
+}
+.mb-phone-shape .mb-phtop .mb-btn.mb-on::after,
+.mb-phone-shape .mb-phbottom .mb-btn.mb-on::after,
+.mb-phone-shape .mb-onion.mb-lit::after {
+  background: var(--yellow);
+  border-color: var(--line);
+}
+.mb-phone-shape .mb-phtop .mb-btn.mb-on,
+.mb-phone-shape .mb-phbottom .mb-btn.mb-on,
+.mb-phone-shape .mb-onion.mb-lit {
+  color: var(--ink-on-accent);
+}
+.mb-phone-shape .mb-phtop .mb-save::after {
+  background: var(--green);
+  border-color: var(--line);
+}
+.mb-phone-shape .mb-phtop .mb-save {
+  color: var(--ink-on-accent);
+}
+.mb-phone-shape .mb-phtop .mb-btn.mb-play::after,
+.mb-phone-shape .mb-phbottom .mb-btn.mb-play::after {
+  inset: 3px;
+  border-radius: 999px;
+  background: var(--green);
+  border-color: var(--line);
+}
+.mb-phone-shape .mb-play {
+  color: var(--ink-on-accent);
+}
+
+/* レイヤーの札（いまのレイヤーの小さな絵・名前・「3/4」）。見た目の高さ 36・当たりは上下へ 4 ずつ */
+.mb-phone-shape .mb-phtop .mb-phlayer {
+  width: auto;
+  min-width: 0;
+  max-width: 168px;
+  height: 36px;
+  margin: 0 2px;
+  padding: 0 8px 0 4px;
+  gap: 6px;
+  flex: 0 1 auto;
+  border-color: var(--line);
+  background: var(--panel);
+}
+.mb-phone-shape .mb-phtop .mb-phlayer::after {
+  content: none;
+}
+.mb-phone-shape .mb-phtop .mb-phlayer::before {
+  content: "";
+  position: absolute;
+  inset: -6px -2px;
+}
+.mb-phone-shape .mb-phtop .mb-phlayer.mb-on {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+.mb-phlayer-pic {
+  width: 36px;
+  height: 27px;
+  flex: none;
+  border: 2px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel);
+  box-sizing: border-box;
+  image-rendering: pixelated;
+}
+.mb-phlayer-name {
+  min-width: 0;
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 700;
+}
+.mb-phlayer-num {
+  flex: none;
+  font-size: 11px;
+  color: var(--ink-soft);
+}
+
+/* ---------------- 狭: 上の段（戻る・レイヤー・透かす……隠す・保存・その他） ---------------- */
+.mb-shape-narrow .mb-phtop {
+  padding: 0 4px;
+}
+.mb-phone-shape .mb-phtop .mb-back {
+  position: relative;
+  left: auto;
+  top: auto;
+  border-radius: 8px;
+}
+
+/* ---------------- 狭: 下のまとまり（コマの段・ツールの箱） ---------------- */
+.mb-phrow {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  top: 0;
+  height: 48px;
+  display: flex;
+  align-items: center;
+}
+.mb-phrow .mb-film {
+  height: 44px;
+  margin: 0 2px;
+  padding: 0 4px;
+}
+.mb-phone-shape .mb-film .mb-fr {
+  width: 44px;
+  height: 34px;
+  box-sizing: border-box;
+}
+/* コマ（見た目 44×34）の当たりは、コマの帯の高さいっぱい（44×44） */
+.mb-shape-narrow .mb-film .mb-fr::before {
+  content: "";
+  position: absolute;
+  inset: -7px -2px;
+}
+.mb-phbox {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  top: 52px;
+  height: 106px;
+  box-sizing: border-box;
+  padding: 3px;
+  border: 2px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+}
+.mb-phbox-row {
+  height: 48px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+/* ツールの並び（横に送れる・右の端を薄くして、続きがあることを見せる） */
+.mb-phtools {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 44px;
+  display: flex;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  touch-action: pan-x;
+}
+.mb-phtools::-webkit-scrollbar,
+.mb-phfavs::-webkit-scrollbar {
+  display: none;
+}
+.mb-shape-narrow .mb-phtools {
+  -webkit-mask-image: linear-gradient(to right, var(--ink) calc(100% - 20px), transparent);
+  mask-image: linear-gradient(to right, var(--ink) calc(100% - 20px), transparent);
+}
+.mb-phtools > .mb-btn {
+  touch-action: none;
+}
+/* ▾（右下の小さな三角の印）: 押したまま上へはじくと種類を選べる */
+.mb-phmark {
+  position: absolute;
+  right: 7px;
+  bottom: 7px;
+  width: 0;
+  height: 0;
+  border-style: solid;
+  border-width: 0 0 6px 6px;
+  border-color: transparent transparent currentColor transparent;
+  opacity: 0.7;
+}
+.mb-phsep-line {
+  width: 2px;
+  height: 28px;
+  margin: 0 4px;
+  flex: none;
+  background: var(--sep);
+}
+.mb-phdotbox {
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.mb-phone-shape .mb-phcolor .mb-color-dot {
+  width: 28px;
+  height: 28px;
+}
+.mb-phone-shape .mb-phcolor.mb-on .mb-color-dot {
+  outline: 2px solid var(--orange);
+  outline-offset: 2px;
+}
+.mb-phone-shape .mb-phbottom .mb-phcolor.mb-on::after {
+  background: transparent;
+  border-color: transparent;
+}
+/* 2 段目: よく使う色の並び（横に送れる）と［色をもっと出す］ */
+.mb-phfavs {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  touch-action: pan-x;
+}
+.mb-phone-shape .mb-phfavs > .mb-swatch {
+  position: relative;
+  width: 44px;
+  min-width: 44px;
+  height: 44px;
+  flex: none;
+  border-color: transparent;
+  background: transparent;
+  outline: none;
+}
+.mb-phone-shape .mb-phbottom .mb-phfavs > .mb-btn.mb-swatch::after {
+  content: "";
+  position: absolute;
+  inset: 7px;
+  border: 2px solid var(--line);
+  border-radius: 999px;
+  box-sizing: border-box;
+  background: var(--sw, var(--panel));
+}
+.mb-phone-shape .mb-phbottom .mb-phfavs > .mb-btn.mb-swatch.mb-clear::after {
+  background: repeating-conic-gradient(var(--surface-2) 0 25%, var(--panel) 0 50%) 0 0 / 10px 10px;
+}
+/* 選んでいる色は二重の輪 */
+.mb-phone-shape .mb-phbottom .mb-phfavs > .mb-btn.mb-swatch.mb-on::after {
+  border-color: var(--line);
+  outline: 2px solid var(--line);
+  outline-offset: 2px;
+}
+
+/* ---------------- 「コマ 6 / 12」の札（狭・触っても何も起きない） ---------------- */
+.mb-phone-shape .mb-phchip {
+  display: flex;
+  position: absolute;
+  height: 28px;
+  padding: 0 10px;
+  align-items: center;
+  border: 2px solid var(--line);
+  border-radius: 6px;
+  box-sizing: border-box;
+  background: var(--panel);
+  font-size: 12px;
+  pointer-events: none;
+}
+
+/* ---------------- ［全体を見る］（見た目の高さ 32・当たりは上下へ 6 ずつ）と全体の地図（100×76） ---------------- */
+.mb-phone-shape .mb-phzoom {
+  display: inline-flex;
+  position: absolute;
+  height: 32px;
+  padding: 0 10px;
+  gap: 6px;
+  background: var(--panel);
+  white-space: nowrap;
+}
+.mb-phzoom::before {
+  content: "";
+  position: absolute;
+  inset: -8px -2px;
+}
+.mb-phzoom .mb-zoom-num {
+  font-size: 13px;
+}
+.mb-phzoom .mb-zoom-label {
+  font-size: 12px;
+  font-weight: 700;
+}
+.mb-phone-shape .mb-phmap {
+  display: block;
+  position: absolute;
+  width: 100px;
+  height: 76px;
+  box-sizing: border-box;
+  border: 2px solid var(--line);
+  border-radius: 4px;
+  background: var(--paper3);
+  overflow: hidden;
+  pointer-events: none;
+}
+/* 寄るとき（0.16s）は、枠と一緒に絵の拡大も寄せる（スマホは絵を拡大の行列で置いている） */
+.mb-phone-shape .mb-pic.mb-settling > canvas {
+  transition: transform 0.16s ease-out;
+}
+.mb-phmap-pic {
+  position: absolute;
+  overflow: hidden;
+  background: var(--panel);
+}
+.mb-phmap-cv {
+  position: absolute;
+  image-rendering: pixelated;
+  transform-origin: center center;
+}
+.mb-phmap-view {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid var(--blue);
+  border-radius: 2px;
+}
+
+/* ---------------- 色と太さの小窓（一時的に開くもの） ---------------- */
+.mb-phone-shape .mb-phpop {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  position: absolute;
+  box-sizing: border-box;
+  padding: 10px;
+  overflow-y: auto;
+  background: var(--panel);
+  border: 2px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow-float);
+}
+.mb-phpop-head {
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+}
+.mb-phpop-title {
+  font-size: 13px;
+  font-weight: 700;
+}
+/* ［つくる］（見た目の高さ 32・当たりは上下へ 6 ずつ） */
+.mb-phmake::before {
+  content: "";
+  position: absolute;
+  inset: -8px -2px;
+}
+.mb-phone-shape .mb-phpop .mb-phpop-grid {
+  grid-template-columns: repeat(7, 1fr);
+  gap: 0;
+}
+.mb-phone-shape .mb-phpop .mb-swatch {
+  position: relative;
+  height: 44px;
+  border-color: transparent;
+  background: transparent;
+  outline: none;
+}
+.mb-phone-shape .mb-phpop .mb-swatch::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 32px;
+  height: 32px;
+  margin: -16px 0 0 -16px;
+  border: 2px solid var(--line);
+  border-radius: 999px;
+  box-sizing: border-box;
+  background: var(--sw, var(--panel));
+}
+.mb-phone-shape .mb-phpop .mb-swatch.mb-clear::after {
+  background: repeating-conic-gradient(var(--surface-2) 0 25%, var(--panel) 0 50%) 0 0 / 10px 10px;
+}
+.mb-phone-shape .mb-phpop .mb-swatch.mb-on::after {
+  outline: 2px solid var(--line);
+  outline-offset: 2px;
+}
+.mb-phpop-sizes {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 4px;
+}
+.mb-phone-shape .mb-phpop .mb-size {
+  width: auto;
+  min-width: 44px;
+  height: 56px;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--surface-2);
+  border-color: transparent;
+}
+.mb-phone-shape .mb-phpop .mb-size.mb-on {
+  background: var(--yellow);
+  border-color: var(--line);
+  color: var(--ink-on-accent);
+}
+.mb-phone-shape .mb-phpop .mb-size-num {
+  display: block;
+  font-size: 12px;
+  line-height: 16px;
+}
+.mb-phone-shape .mb-phpop .mb-switch-row {
+  min-height: 44px;
+}
+
+/* ---------------- はじいて選ぶ扇（丸 44・指の下の種類は黄・名前は扇の上） ---------------- */
+.mb-phone-shape .mb-phfan {
+  display: block;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5;
+}
+.mb-phfan-item {
+  position: absolute;
+  width: 44px;
+  height: 44px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: var(--shadow-float);
+}
+.mb-phfan-item.mb-cur {
+  background: var(--surface-2);
+}
+.mb-phfan-item.mb-on {
+  background: var(--yellow);
+  color: var(--ink-on-accent);
+}
+.mb-phfan-name {
+  position: absolute;
+  height: 28px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  border-radius: 6px;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.mb-phone-shape .mb-phtools > .mb-btn.mb-open::after {
+  background: var(--surface-2);
+  border-color: var(--line);
+}
+
+/* ---------------- 下からのシート（パネルと同じ要素・下のまとまりに重ねる） ---------------- */
+.mb-shape-narrow .mb-panel,
+.mb-shape-narrow .mb-panel-wide {
+  left: 0;
+  right: 0;
+  width: auto;
+  max-height: none;
+  padding: 0 12px 12px;
+  border-bottom: 0;
+  border-radius: 12px 12px 0 0;
+}
+.mb-shape-narrow .mb-panel > * {
+  flex: none;
+}
+.mb-grip {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 24px;
+  margin: 0 -12px -8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--panel);
+  border-radius: 12px 12px 0 0;
+  touch-action: none;
+}
+.mb-grip-bar {
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--sep);
+}
+.mb-shape-narrow .mb-panel > .mb-panel-head {
+  min-height: 48px;
+  position: sticky;
+  top: 24px;
+  z-index: 2;
+  background: var(--panel);
+}
+.mb-mcards .mb-gcard {
+  height: 62px;
+}
+.mb-mcards .mb-gcard:not(.mb-on) {
+  background: var(--panel);
+}
+.mb-sheet-back {
+  margin-left: 0;
+  gap: 2px;
+}
+.mb-more-head {
+  padding: 0 2px 6px;
+  border-bottom: 0;
+  margin-bottom: 0;
+}
+.mb-mrows {
+  display: flex;
+  flex-direction: column;
+}
+.mb-mrows > .mb-mrow {
+  min-height: 52px;
+  border-radius: 0;
+  border-width: 0;
+  border-top: 2px solid var(--sep);
+}
+/* 色のシート: この作品の色は 7 列（6 色＋透明） */
+.mb-shape-narrow .mb-panel .mb-swatches {
+  grid-template-columns: repeat(7, 1fr);
+}
+
+/* ---------------- 広げたタイムライン（シートの場所） ---------------- */
+.mb-shape-narrow .mb-island {
+  left: 8px;
+  right: 8px;
+  overflow-y: auto;
+}
+.mb-tl-close {
+  margin-left: auto;
+}
+
+/* ---------------- ツールを隠す（上の段・下のまとまり・シート・小窓が隠れ、同じ場所に丸い［ツールを表示］が残る） ---------------- */
+.mb-tools-hidden.mb-phone-shape .mb-phtop,
+.mb-tools-hidden.mb-phone-shape .mb-phbottom {
+  opacity: 0;
+  pointer-events: none;
+}
+.mb-phone-shape .mb-phshow {
+  display: inline-flex;
+  position: absolute;
+  background: var(--panel);
+}
+.mb-busy.mb-phone-shape .mb-phtop,
+.mb-busy.mb-phone-shape .mb-phbottom {
+  opacity: 0.6;
+}
+
+/* ---------------- お知らせ・取り消しの表示（上の段の下・左右 16） ---------------- */
+.mb-phone .mb-toast {
+  top: var(--mb-toast-top, 113px);
+  left: 16px;
+  right: 16px;
+  transform: none;
+  max-width: none;
+}
+.mb-phone .mb-toast.mb-anim-flip {
+  animation: mb-fade 0.2s ease-out;
+}
+.mb-shape-narrow .mb-undobadge {
+  top: var(--mb-toast-top, 113px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mb-phone-shape .mb-phtop,
+  .mb-phone-shape .mb-phbottom {
+    transition: none;
+  }
+}

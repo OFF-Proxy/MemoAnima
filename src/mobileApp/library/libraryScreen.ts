@@ -26,19 +26,18 @@ import { closeTopDialog, dialogOpen, openDialog, setDialogLayer, toast } from ".
 import { askName } from "../ui/nameDialog";
 import { registerBack } from "../android/backButton";
 import { libraryBack, makeEditorBack } from "../android/backRules";
-import { bindAct, btn, h, icon, txt } from "../ui/dom";
+import { actOf, bindAct, btn, h, icon, txt } from "../ui/dom";
 import { bindHold, bindScroll, bindTrack, scrollBoxOf } from "../ui/tap";
 import { installGlobalInput } from "../ui/globalInput";
 import type { MobileIconId } from "../../mobile/icons";
-import { screenSize } from "../view/screen";
+import { screenSize, safeInsets, cameraSide } from "../view/screen";
 import { applyAppSetting } from "../settings/apply";
 import { mergeFor, readMobileSettings, type SettingChange } from "../settings/model";
 import { openSettings, screensHost, soonBtn, type SettingsHandle } from "../settings/settingsScreen";
 import { listLibrary, type LibraryListing } from "./libraryList";
 import { LibraryPreview } from "./preview";
 // ★V231 (部C・M-4): 出し入れの画面（取り込む・選ぶ箱・受け取り・書き出しのシート・全部書き出す）
-import { chooseAndImport, exportAllFlow, exportSheet, importFlow, takeReceived, type ImportCtx } from "./ioSheets";
-import { ioLock } from "../../mobile/io/ioLock";
+import { exportAllFlow, exportSheet, importFlow, receiveAndImport, requeuePending, type ImportCtx } from "./ioSheets";
 import { holdBackground, type InertNode } from "../ui/modalInert";
 import { queueSettingsWrites } from "../settings/writeQueue";
 import {
@@ -54,9 +53,13 @@ import {
   workNameTaken,
   THEATER_HIDE_MS,
   type LibraryLayout,
+  type MediumLayout,
   type Selection,
   type ShelfSort,
+  type WideLayout,
 } from "./rules";
+// ★V241e (M-3・REQ_mobile_m3_phone.md v0.6 §6・§7): スマホ（狭・低）の置き方・全画面・操作の出し入れ・名前の入り方の決まり（画面を持たない）
+import { albumTap, dropPlace, menuPlace, ovStep, phoneFullLayout, rotatedMatrix, seekRatio, subLine, topNameStep, OV_START, PLIB, type OvCtx, type OvEvent, type OvState, type PhoneFullLayout, type PhoneLibLayout } from "./phoneLib";
 
 export interface LibraryDeps {
   port: MobilePort;
@@ -72,7 +75,7 @@ export interface LibraryDeps {
   editorOpened?: (screen: WorkScreen) => void;
 }
 
-type Pop = "move" | "more" | "sort" | "albums" | "work" | null;
+type Pop = "move" | "more" | "sort" | "albums" | "work" | "album" | null;
 type WorkRef = { album: string; name: string };
 const keyOf = (w: WorkRef) => `${w.album}\u0000${w.name}`;
 
@@ -108,6 +111,24 @@ const peeks = new Map<string, number | null>();
 let thumbSeq = 0;
 let shelfList: LibraryWork[] = [];
 let thumbTimer: ReturnType<typeof setTimeout> | null = null;
+// ★V241e: スマホの置き方だけが使う今
+/** 検索の欄を出しているか（スマホ: アルバムの段が、欄と［×］に替わる） */
+let searching = false;
+/** 操作を絵に重ねる画面（横のライブラリ・全画面）の出し入れ（決まりは phoneLib.ts の ovStep） */
+let ov: OvState = OV_START;
+let ovPrev: OvCtx = { playing: false, holding: false, menu: false };
+let ovTimer: ReturnType<typeof setTimeout> | null = null;
+let ovTimerAt: number | null = null;
+/** つまみを持っているか */
+let seekHeld = false;
+/** スマホの全画面の置き方（開いている間） */
+let fullL: PhoneFullLayout | null = null;
+/** いまの置き方を決めたときの画面の大きさ */
+let placedW = 0;
+let placedH = 0;
+let placedKind: "narrow" | "low" | null = null;
+/** 字を打つ欄からフォーカスが外れた時刻（キーボードが閉じている途中かを見る） */
+let typedAt = 0;
 
 const preview = new LibraryPreview({
   canvas: () => (theater ? (E.theaterCanvas as HTMLCanvasElement | undefined) : (E.canvas as HTMLCanvasElement | undefined)) ?? null,
@@ -125,6 +146,59 @@ function hooks(): OpsHooks {
 
 function refusalCode(e: unknown): string {
   return e && typeof e === "object" && "code" in e && typeof (e as { code: unknown }).code === "string" ? (e as { code: string }).code : "error";
+}
+
+// =====================================================================================
+// ★V241e: スマホ（狭・低）の置き方と、操作の出し入れ
+// =====================================================================================
+
+/** スマホの置き方（狭・低）なら、その置き方。iPad（広・中）は null */
+function phoneL(): PhoneLibLayout | null {
+  return layout && (layout.kind === "narrow" || layout.kind === "low") ? layout : null;
+}
+
+/** 操作を絵に重ねている画面か（スマホの全画面・横のライブラリ） */
+function ovApplies(): boolean {
+  return !!root && (fullL !== null || phoneL()?.kind === "low");
+}
+
+function ovCtx(): OvCtx {
+  return { playing: preview.isPlaying(), holding: seekHeld, menu: pop === "more" || pop === "move" };
+}
+
+/** 出し入れの出来事を 1 つ流して、見た目と時計を合わせる */
+function ovEvent(ev: OvEvent): void {
+  const c = ovCtx();
+  ov = ovApplies() ? ovStep(ov, ev, c, Date.now(), ovPrev) : OV_START;
+  ovPrev = c;
+  if (ov.hideAt !== ovTimerAt) {
+    if (ovTimer) clearTimeout(ovTimer);
+    ovTimer = null;
+    ovTimerAt = ov.hideAt;
+    if (ov.hideAt !== null)
+      ovTimer = setTimeout(() => {
+        ovTimer = null;
+        ovTimerAt = null;
+        ovEvent("tick");
+      }, Math.max(0, ov.hideAt - Date.now()) + 4);
+  }
+  ovPaint();
+}
+
+/** 出ている／隠れているを見た目に当てる（隠れている間は、読み上げと当たりからも外す） */
+function ovPaint(): void {
+  const hide = ovApplies() && !ov.shown;
+  const lowHide = hide && fullL === null && phoneL()?.kind === "low";
+  if (E.ops) {
+    E.ops.classList.toggle("mb-ov-hide", lowHide);
+    // スマホの全画面が出ている間は、後ろのライブラリを読み上げと当たりから外す（同じ名前の［再生］が 2 つにならない）
+    E.ops.inert = lowHide || fullL !== null;
+  }
+  for (const el of [E.top, E.preview, E.shelf]) if (el) el.inert = fullL !== null;
+  if (E.theaterUi) {
+    E.theaterUi.classList.toggle("mb-ov-hide", hide && fullL !== null);
+    E.theaterUi.inert = hide && fullL !== null;
+  }
 }
 
 // =====================================================================================
@@ -234,6 +308,7 @@ function selectWork(ref: WorkRef): void {
   renderOps(); // 名前・アルバム・押せる／押せないは、選んだ作品で決まる
   renderShelf();
   syncStage();
+  ovEvent("poke"); // ★V241e: 作品を選ぶと、絵に重ねた操作が出る
   void loadPreview(ref);
 }
 
@@ -267,11 +342,28 @@ function build(): void {
   si.addEventListener("keydown", (e) => {
     if (e.key === "Enter") si.blur();
   });
+  // ★V241e: キーボードが出きるのが遅い端末（SE の縦で 3 秒より遅かった）でも、欄を見える所へ寄せる（少しあとにも置き方を見る）
+  si.addEventListener("focus", () => {
+    for (const ms of [300, 800, 1500, 2500, 4000]) setTimeout(() => {
+      if (document.activeElement === si && phoneL()) window.dispatchEvent(new Event("resize"));
+    }, ms);
+  });
+  // ★V241e: スマホでは、欄を空にしてキーボードを閉じると、アルバムの段に戻る
+  si.addEventListener("blur", () => {
+    if (phoneL() && searching && !si.value.trim()) endSearch();
+    // キーボードの間に置き直さなかった分を、閉じきったあとで合わせる（閉じている途中の低い高さでは置き直さない＝relayout が見る。
+    //  大きさが同じで、欄を上へ重ねてもいなければ、何も変わらない）
+    for (const ms of [1300, 2200])
+      setTimeout(() => {
+        const now = screenSize();
+        if (root && !screen && (now.w !== placedW || now.h !== placedH || root.classList.contains("mb-plib-kbsearch"))) window.dispatchEvent(new Event("resize"));
+      }, ms);
+  });
   const tabs = h("div", "mb-lib-tabs", h("span", "mb-lib-tab mb-on", icon("project", 20), txt("", mt("mb.lib.tab.library.btn"))), soonBtn("mb-lib-tab", mt("mb.lib.tab.gallery.btn"), icon("heart", 20), txt("", mt("mb.lib.tab.gallery.btn"))));
-  const mark = h("span", "mb-lib-mark");
+  const mark = (E.mark = h("span", "mb-lib-mark"));
   mark.setAttribute("aria-hidden", "true");
   // ★V227 (Y-1・UI §0 の 18 の①): ロゴの絵（brand/memoanima-logo-stack.svg・CSS の背景）。読み上げはアプリの名前
-  const logo = h("span", "mb-lib-logo");
+  const logo = (E.logo = h("span", "mb-lib-logo"));
   logo.setAttribute("role", "img");
   logo.ariaLabel = t("app.name.label");
   E.top = h(
@@ -281,12 +373,16 @@ function build(): void {
     mark,
     logo,
     tabs,
-    h("label", "mb-lib-searchbox", icon("zoom", 20), si),
-    h("span", "mb-lib-spacer"),
-    btn("mb-lib-import", mt("mb.lib.import.btn"), () => void importFlow(ioCtx()), icon("import", 22), txt("", mt("mb.lib.import.btn"))),
-    btn("mb-lib-new", t("lib.newNote.btn"), () => void openNew(), icon("pen", 22), (E.newLabel = txt("", t("lib.newNote.btn")))),
-    iconBtn("mb-lib-gear", t("lib.settings.title"), "gear", () => openLibrarySettings(), 24)
+    (E.searchBox = h("label", "mb-lib-searchbox", icon("zoom", 20), si)),
+    (E.topSpacer = h("span", "mb-lib-spacer")),
+    (E.importBtn = btn("mb-lib-import", mt("mb.lib.import.btn"), () => void importFlow(ioCtx()), icon("import", 22), txt("", mt("mb.lib.import.btn")))),
+    (E.newBtn = btn("mb-lib-new", t("lib.newNote.btn"), () => void openNew(), icon("pen", 22), (E.newLabel = txt("", t("lib.newNote.btn"))))),
+    (E.gearBtn = iconBtn("mb-lib-gear", t("lib.settings.title"), "gear", () => openLibrarySettings(), 24))
   );
+  // ★V241 (M-3・REQ §5): スマホ縦（狭）では上の帯のボタンが印だけになるので、長押しで名前をお知らせに出す（広と中では出さない）
+  // ★V241e (REQ v0.6 §6・D-M3-14): スマホでも［新規メモ］［取り込む］は名前を出す（長押しのお知らせは、印だけの設定にだけ）
+  for (const b of [E.importBtn, E.newBtn]) phoneNameHold(b, false);
+  phoneNameHold(E.gearBtn, true);
   // アルバムの列（出しているとき）
   E.albumRows = h("div", "mb-lib-albumrows");
   E.albums = h(
@@ -312,6 +408,8 @@ function build(): void {
   E.preview.setAttribute("role", "button");
   bindAct(E.preview, () => {
     if (pop) closePop();
+    // ★V241e (D-M3-13): 操作を絵に重ねる画面（横）では、絵をタップすると操作を出す／隠す（再生と停止は帯のボタンと真ん中のボタン）
+    else if (phoneL()?.kind === "low") ovEvent("tap");
     else preview.toggle();
   });
   // 操作
@@ -319,19 +417,28 @@ function build(): void {
   // 棚
   E.shelfHead = h("div", "mb-lib-shelfhead");
   E.grid = h("div", "mb-lib-grid");
-  E.shelf = h("div", "mb-card mb-lib-shelf", E.shelfHead, E.grid);
+  // ★V241e: スマホの一覧の上の段（横の 1 段目＝新規メモ・取り込む・設定／アルバムの段＝検索・アルバムのボタン・並び順）。iPad では出さない
+  E.row1 = h("div", "mb-plib-row1");
+  E.row1.hidden = true;
+  E.albumBar = h("div", "mb-plib-albumbar");
+  E.albumBar.hidden = true;
+  E.shelf = h("div", "mb-card mb-lib-shelf", E.row1, E.albumBar, E.shelfHead, E.grid);
   // 浮かぶもの（移動先・その他・並び順・アルバムの一覧・作品のメニュー）
   E.pop = h("div", "mb-lib-pop");
   E.pop.hidden = true;
   // 案内（狭・低・幅の足りない中＝決-20）
   E.guide = h("div", "mb-narrow mb-lib-guide", h("div", "mb-narrow-box", icon("warn", 28), txt("mb-narrow-title", mt("mb.narrow.head.title")), txt("mb-narrow-msg", mt("mb.narrow.msg"))));
   E.guide.hidden = true;
-  r.append(E.top, E.albums, E.preview, E.ops, E.shelf, E.pop, E.guide);
+  // ★V241e: スマホの小さな一覧の外（一覧の外はどこをタップしても閉じるだけ・タップした所のものは動かない）
+  E.popScrim = h("div", "mb-plib-scrim");
+  E.popScrim.hidden = true;
+  bindAct(E.popScrim, () => closePop());
+  r.append(E.top, E.albums, E.preview, E.ops, E.shelf, E.popScrim, E.pop, E.guide);
   // 外を押すと、浮かぶものを閉じる
   r.addEventListener("pointerdown", (e) => {
     if (!pop) return;
     const tg = e.target as Element | null;
-    if (tg?.closest(".mb-lib-pop, [data-pop-anchor]")) return;
+    if (tg?.closest(".mb-lib-pop, [data-pop-anchor], .mb-plib-scrim")) return;
     closePop();
   });
   if (old?.isConnected) old.replaceWith(r);
@@ -366,8 +473,9 @@ async function onReceived(): Promise<void> {
     receivedPending = true;
     return;
   }
-  // ★出し入れの最中（書き出し・選ぶ箱・全部書き出す）は受け取らない（受け取りは 1 回しか返らない＝ここで受けると落とす）。少し待って試し直す
-  if (ioLock.busy) {
+  // ★出し入れの最中（書き出し・選ぶ箱・全部書き出す）は受け取らない（受け取りは 1 回しか返らない＝ここで受けると落とす）。少し待って試し直す。
+  //  ★V234 (A-174): 鍵を先に取ってから引き取る（receiveAndImport）。取れなければ引き取らずに印を立てて待つ
+  if ((await receiveAndImport(ioCtx())) === "busy") {
     receivedPending = true;
     setTimeout(() => {
       if (receivedPending && !screen) {
@@ -375,10 +483,7 @@ async function onReceived(): Promise<void> {
         void onReceived();
       }
     }, 1500);
-    return;
   }
-  const items = await takeReceived();
-  if (items.length) await chooseAndImport(ioCtx(), items);
 }
 
 /** ［書き出し］: 選んでいる作品を読んで、書き出しのシートへ */
@@ -418,8 +523,12 @@ function albumRow(a: string, count: number): HTMLElement {
 function place(): void {
   if (!root) return;
   const { w, h: hh } = screenSize();
+  placedW = w;
+  placedH = hh;
+  root.classList.remove("mb-plib-kbsearch");
   const dpr = window.devicePixelRatio || 1;
-  layout = libraryLayout(w, hh, dpr, folded);
+  const safe = safeInsets();
+  layout = libraryLayout(w, hh, dpr, folded, safe, cameraSide());
   E.guide.hidden = !!layout;
   for (const k of ["albums", "preview", "ops", "shelf"]) E[k].style.visibility = layout ? "" : "hidden";
   if (!layout) return;
@@ -428,15 +537,14 @@ function place(): void {
   root.classList.toggle("mb-folded", L.folded);
   root.classList.toggle("mb-tight", L.spacing.tight);
   root.classList.toggle("mb-ops-2", L.opsRows === 2);
-  root.classList.toggle("mb-ops-narrow", L.ops.w < 560);
-  root.classList.toggle("mb-top-narrow", w < 800);
-  // ★V227 (Y-5・UI §6-8): 縦（中）の検索欄は短い文（「作品を検索…」が切れる）。横は今のまま
-  const sp = L.kind === "medium" ? mt("mb.lib.search.short.placeholder") : t("lib.search.placeholder");
-  (E.search as HTMLInputElement).placeholder = sp;
-  E.search.ariaLabel = sp;
-  // ★V227 (Y-5): 縦では［新規メモ］の見える字を短い名前に（読み上げの名前は今のまま）＝検索欄の幅を取る（es・pt-BR は「検索」でも切れた）
-  E.newLabel.textContent = L.kind === "medium" ? mt("mb.lib.new.short.btn") : t("lib.newNote.btn");
-  root.style.setProperty("--lib-topbar", `${L.spacing.topBar}px`);
+  // ★V241e (REQ v0.6 §6・§7): スマホ（狭・低）は置き方が違う（phoneLib.ts）。iPad（広・中）は下の今までの道
+  const PL = phoneL();
+  root.classList.toggle("mb-lib-phone", !!PL);
+  root.classList.toggle("mb-lib-low", PL?.kind === "low");
+  arrangeTop(PL);
+  E.row1.hidden = !PL?.row1;
+  E.albumBar.hidden = !PL;
+  E.shelfHead.hidden = !!PL;
   const put = (el: HTMLElement, r: { x: number; y: number; w: number; h: number } | null) => {
     el.hidden = !r;
     if (!r) return;
@@ -445,12 +553,102 @@ function place(): void {
     el.style.width = `${r.w}px`;
     el.style.height = `${r.h}px`;
   };
+  if (PL) {
+    root.classList.remove("mb-ops-narrow", "mb-top-narrow");
+    root.style.setProperty("--lib-safe-t", `${PL.safe.top}px`);
+    root.style.setProperty("--lib-safe-l", "0px");
+    root.style.setProperty("--lib-safe-r", "0px");
+    root.style.setProperty("--lib-topbar", `${PL.spacing.topBar}px`);
+    E.top.hidden = !PL.top;
+    const sp = mt("mb.lib.search.short.placeholder");
+    (E.search as HTMLInputElement).placeholder = sp;
+    E.search.ariaLabel = sp;
+    put(E.albums, null);
+    put(E.preview, PL.stage);
+    // 絵（4:3）は、地の中のこの場所（狭＝幅いっぱい・低＝高さいっぱい）
+    const ps = E.preview.style;
+    ps.setProperty("--pic-x", `${PL.pic.x - PL.stage.x}px`);
+    ps.setProperty("--pic-y", `${PL.pic.y - PL.stage.y}px`);
+    ps.setProperty("--pic-w", `${PL.pic.w}px`);
+    ps.setProperty("--pic-h", `${PL.pic.h}px`);
+    // 操作: 狭＝絵の下の 3 段（再生の操作・題・作品の操作）／低＝絵に重ねる
+    put(E.ops, PL.kind === "narrow" ? { x: 0, y: PL.transport!.y, w, h: PL.actions!.y + PL.actions!.h - PL.transport!.y } : PL.pic);
+    // ★V241g (D-M3-31): 低の題と作品のボタンの段の左（カメラが右なら、左上の角の丸みに掛けない所＝phoneLib.ts の phoneLowLayout）
+    E.ops.style.setProperty("--plib-head-l", `${PL.head ? PL.head.x - PL.pic.x : PLIB.headEdge}px`);
+    put(E.shelf, PL.shelf);
+    const ss = E.shelf.style;
+    ss.setProperty("--plib-pad-r", `${PL.kind === "low" ? w - (PL.grid.x + PL.grid.w) : 0}px`);
+    ss.setProperty("--plib-pad-b", `${PL.safe.bottom}px`);
+    E.grid.style.setProperty("--cols", String(PL.columns));
+    fitTopNames(PL);
+    if (theater) placeTheater();
+    // 置き方が替わった（縦 ↔ 横・iPad の大きさから）ら、絵に重ねた操作は出した形から
+    if (placedKind !== PL.kind) ov = OV_START;
+    placedKind = PL.kind;
+    ovPaint();
+    return;
+  }
+  E.top.hidden = false;
+  placedKind = null;
+  if (searching) searching = false;
+  const LW = L as WideLayout | MediumLayout;
+  root.classList.toggle("mb-ops-narrow", LW.ops.w < 560);
+  root.classList.toggle("mb-top-narrow", w < 800);
+  root.style.setProperty("--lib-safe-t", "0px");
+  root.style.setProperty("--lib-safe-l", "0px");
+  root.style.setProperty("--lib-safe-r", "0px");
+  // ★V227 (Y-5・UI §6-8): 縦（中）の検索欄は短い文（「作品を検索…」が切れる）。横は今のまま
+  const sp = L.kind === "medium" ? mt("mb.lib.search.short.placeholder") : t("lib.search.placeholder");
+  (E.search as HTMLInputElement).placeholder = sp;
+  E.search.ariaLabel = sp;
+  // ★V227 (Y-5): 縦では［新規メモ］の見える字を短い名前に（読み上げの名前は今のまま）＝検索欄の幅を取る（es・pt-BR は「検索」でも切れた）
+  E.newLabel.textContent = L.kind === "medium" ? mt("mb.lib.new.short.btn") : t("lib.newNote.btn");
+  root.style.setProperty("--lib-topbar", `${L.spacing.topBar}px`);
   put(E.albums, L.albums);
-  put(E.preview, L.preview);
-  put(E.ops, L.ops);
-  put(E.shelf, L.shelf);
-  E.grid.style.setProperty("--cols", String(L.kind === "medium" ? L.columns : 2));
+  put(E.preview, LW.preview);
+  put(E.ops, LW.ops);
+  put(E.shelf, LW.shelf);
+  E.grid.style.setProperty("--cols", String(LW.kind === "medium" ? LW.columns : 2));
   if (theater) placeTheater();
+}
+
+/** ★V241e: 上の帯の部品の置き場。狭＝上の帯（印・名前……新規メモ・取り込む・設定）／低＝一覧の 1 段目（新規メモ・取り込む……設定）／iPad＝今までの上の帯 */
+function arrangeTop(PL: PhoneLibLayout | null): void {
+  const low = PL?.kind === "low";
+  if (low) {
+    if (E.newBtn.parentElement !== E.row1) E.row1.replaceChildren(E.newBtn, E.importBtn, h("span", "mb-lib-spacer"), E.gearBtn);
+  } else if (E.newBtn.parentElement !== E.top) {
+    E.top.append(E.importBtn, E.newBtn, E.gearBtn);
+    E.row1.replaceChildren();
+  }
+  // 検索の欄: iPad は上の帯（今までの場所）。スマホは、検索している間だけアルバムの段に置く（renderShelf）
+  if (!PL && E.searchBox.parentElement !== E.top) E.top.insertBefore(E.searchBox, E.topSpacer);
+  // 新規メモの印: スマホは＋（鉛筆は編集だけ）・iPad は今までの鉛筆
+  const want = PL ? "add" : "pen";
+  if (E.newBtn.dataset.ic !== want) {
+    E.newBtn.dataset.ic = want;
+    E.newBtn.firstElementChild?.replaceWith(icon(want, 22));
+  }
+}
+
+/** ★V241e (REQ v0.6 §6): 名前の入り方。7 言語とも 1 段に入る形を、その言語の字の幅を測って決める（決まりは phoneLib.ts の topNameStep）:
+ *  入らなければ先にアプリの名前を外し、それでも入らなければ［新規メモ］を短い名前に。印だけには戻さない */
+function fitTopNames(PL: PhoneLibLayout): void {
+  if (!root) return;
+  const full = t("lib.newNote.btn");
+  const short = mt("mb.lib.new.short.btn");
+  const wOf = (el: HTMLElement) => el.getBoundingClientRect().width;
+  root.classList.remove("mb-plib-noname");
+  E.newLabel.textContent = short;
+  const newShort = wOf(E.newBtn);
+  E.newLabel.textContent = full;
+  const newFull = wOf(E.newBtn);
+  const narrow = PL.kind === "narrow";
+  const avail = narrow ? PL.top!.w - PLIB.topPadL - PLIB.topPadR : PL.row1!.w;
+  const step = topNameStep(avail, { mark: narrow ? wOf(E.mark) : 0, appName: narrow ? wOf(E.logo) : 0, newFull, newShort, imp: wOf(E.importBtn), gear: wOf(E.gearBtn), gap: 6 });
+  root.classList.toggle("mb-plib-noname", step !== "full");
+  E.newLabel.textContent = step === "short" ? short : full;
+  root.dataset.topname = step;
 }
 
 /** ★V227 (X-2・V226 の独立レビュー A1-3): 運んでいる途中に棚やアルバムの列が組み直されたら、運ぶのをやめる（moveWork を呼ばない・お知らせは出さない・
@@ -502,6 +700,15 @@ function fitAlbumOps(): void {
 
 /** 操作の島（再生の段・作品の段・操作の段。たたんだ形と縦は 2 段） */
 function renderOps(): void {
+  const PL = phoneL();
+  if (PL) {
+    renderOpsPhone(PL);
+    return;
+  }
+  delete E.sub;
+  delete E.bigPlay;
+  E.ops.classList.remove("mb-ov-hide");
+  E.ops.inert = false;
   const w = workOf(sel.work);
   const two = !!layout && layout.opsRows === 2;
   const el = E.ops;
@@ -539,6 +746,8 @@ function renderOps(): void {
     soonBtn("mb-lib-act", mt("mb.lib.post.btn"), icon("post", 20), txt("", mt("mb.lib.post.btn"))),
     popBtn("mb-lib-act mb-lib-morebtn", mt("mb.lib.more.title"), "more", icon("more", 22))
   );
+  // ★V241 (M-3・REQ §5): スマホ縦（狭）では［書き出し］［移動］［投稿］が印だけになるので、長押しで名前をお知らせに出す
+  for (const b of [...actions.children] as HTMLElement[]) phoneNameHold(b, !b.classList.contains("mb-lib-edit"));
   el.classList.toggle("mb-none", !w);
   if (two) {
     el.replaceChildren(transport, h("div", "mb-lib-row2", name, E.chips, h("span", "mb-lib-spacer"), actions));
@@ -547,6 +756,69 @@ function renderOps(): void {
     el.replaceChildren(transport, h("div", "mb-lib-titleblock", h("div", "mb-lib-titleline", name, w ? albumTag : null), E.chips), actions);
   }
   syncTransport();
+}
+
+/** ★V241e (REQ v0.6 §6・§7-1・D-M3-14): スマホの操作。名前を出すのは［編集］（青）と［書き出し］・印だけは［⋯］。
+ *  狭＝絵の下に 3 段（再生・つまみ・ループ・音・全画面／題……前のコマ・「6/12」・次のコマ／編集・書き出し・⋯）。
+ *  低＝絵に重ねる（題……編集・書き出し・⋯／真ん中に大きい再生／帯＝再生・つまみ・「6/12」・ループ・音・全画面）。
+ *  作品が選ばれていないときは、題と作品の操作を出さない */
+function renderOpsPhone(PL: PhoneLibLayout): void {
+  const w = workOf(sel.work);
+  const el = E.ops;
+  const round = (name: string, ic: MobileIconId, act: () => void, cls = "") => iconBtn(`mb-lib-round ${cls}`, name, ic, act);
+  E.playBtn = round(mt("mb.lib.play.title"), "play", () => preview.toggle(), "mb-lib-play");
+  E.loopBtn = round(t("ed.tl.loop.title"), "loop", () => preview.toggleLoop());
+  E.soundBtn = round(mt("mb.lib.sound.title"), "listen", () => preview.toggleMute());
+  E.seekFill = h("span", "mb-lib-seekfill");
+  E.seekKnob = h("span", "mb-lib-seekknob");
+  E.seek = h("div", "mb-lib-seek", h("span", "mb-lib-seektrack", E.seekFill), E.seekKnob);
+  E.seek.setAttribute("role", "slider");
+  bindSeek(E.seek);
+  E.pos = txt("mb-lib-pos mb-num", "");
+  delete E.chips;
+  const theaterBtn = round(mt("mb.lib.theater.title"), "focus", () => setTheater(true));
+  const name = txt("mb-lib-name", w ? displayName(w.name) : "");
+  E.sub = txt("mb-plib-sub", "");
+  const titleBox = h("div", "mb-plib-titlebox", name, E.sub);
+  const edit = btn("mb-lib-act mb-lib-edit", mt("mb.lib.edit.btn"), () => void editSelected(), icon("pen", 20), txt("", mt("mb.lib.edit.btn")));
+  const exp = btn("mb-lib-act mb-lib-export", t("ed.export.btn"), () => void exportSelected(), txt("", t("ed.export.btn")));
+  const more = popBtn("mb-lib-act mb-lib-morebtn", mt("mb.lib.more.phone.title"), "more", icon("more", 22));
+  phoneNameHold(more, true);
+  el.classList.toggle("mb-none", !w);
+  if (PL.kind === "narrow") {
+    delete E.bigPlay;
+    el.replaceChildren(
+      h("div", "mb-lib-transport", E.playBtn, E.seek, E.loopBtn, E.soundBtn, theaterBtn),
+      h("div", "mb-plib-title", titleBox, round(t("ed.tl.prev.title"), "prev", () => preview.step(-1)), E.pos, round(t("ed.tl.next.title"), "next", () => preview.step(1))),
+      h("div", "mb-lib-actions", edit, exp, more)
+    );
+  } else {
+    const head = h("div", "mb-plib-head", titleBox, h("span", "mb-lib-spacer"), edit, exp, more);
+    E.bigPlay = btn("mb-plib-bigplay", mt("mb.lib.play.title"), () => preview.toggle(), icon("play", 34));
+    const bar = h("div", "mb-plib-bar", E.playBtn, E.seek, E.pos, E.loopBtn, E.soundBtn, theaterBtn);
+    bar.style.top = `${PL.bar!.y - PL.pic.y}px`;
+    // 操作に触れている間は隠さない（触れたら 3 秒を数え直す）
+    for (const part of [head, E.bigPlay, bar]) part.addEventListener("pointerdown", () => ovEvent("poke"), true);
+    el.replaceChildren(head, E.bigPlay, bar);
+  }
+  syncTransport();
+  ovPaint();
+}
+
+/** ★V241 (M-3・REQ §5): スマホ縦（狭）で印だけになるボタンは、長押しで名前をお知らせに出す（そのときは押したことにしない）。
+ *  広と中、名前が見えているボタン（named が false）では、長押しして離しても今までどおり押したことにする */
+function phoneNameHold(b: HTMLElement, named: boolean): void {
+  let shown = false;
+  bindHold(b, {
+    hold: () => {
+      shown = named && !!root?.classList.contains("mb-lib-phone");
+      if (shown) toast(b.ariaLabel ?? "");
+    },
+    drop: (_x, _y, cancelled) => {
+      if (!shown && !cancelled) actOf(b)?.act();
+      shown = false;
+    },
+  });
 }
 
 /** 浮かぶものを開くボタン（開いている間は黄） */
@@ -564,6 +836,11 @@ function syncTransport(): void {
   const playing = preview.isPlaying();
   for (const b of [E.playBtn, E.theaterPlay].filter(Boolean)) {
     b.replaceChildren(icon(playing ? "pause" : "play", 22));
+    b.ariaLabel = playing ? mt("mb.lib.pause.title") : mt("mb.lib.play.title");
+  }
+  // ★V241e: 絵に重ねる大きい再生のボタン（横のライブラリ・スマホの全画面）
+  for (const b of [E.bigPlay, E.theaterBig].filter(Boolean)) {
+    b.replaceChildren(icon(playing ? "pause" : "play", 34));
     b.ariaLabel = playing ? mt("mb.lib.pause.title") : mt("mb.lib.play.title");
   }
   for (const b of [E.loopBtn, E.theaterLoop].filter(Boolean)) {
@@ -588,7 +865,8 @@ function syncTransport(): void {
     seek.setAttribute("aria-valuemax", String(Math.max(1, total)));
     seek.setAttribute("aria-valuenow", String(total ? at + 1 : 0));
   }
-  const pos = total ? `${at + 1} / ${total}` : "";
+  // ★V241e: スマホは「6/12」（詰めた形）。iPad は今までどおり「6 / 12」
+  const pos = total ? (phoneL() ? `${at + 1}/${total}` : `${at + 1} / ${total}`) : "";
   if (E.pos) E.pos.textContent = pos;
   if (E.theaterPos) E.theaterPos.textContent = pos;
   E.playMark.hidden = playing || !loaded;
@@ -603,7 +881,14 @@ function syncTransport(): void {
     if (w && preview.fps()) chips.push(txt("mb-lib-chip mb-num", mt("mb.lib.chip.fps.label", { fps: preview.fps() })));
     E.chips.replaceChildren(...chips);
   }
-  if (theater) theaterTouched(false);
+  // ★V241e: スマホの題の下の「12コマ · アルバム」
+  for (const sub of [E.sub, E.theaterSub].filter(Boolean)) {
+    const w = workOf(sel.work);
+    const frames = total || (w ? (peeks.get(keyOf(w)) ?? 0) : 0);
+    sub.textContent = w ? subLine(frames ? mt("mb.more.frames.label", { count: frames }) : "", w.album) : "";
+  }
+  if (ovApplies()) ovEvent("sync");
+  else if (theater) theaterTouched(false);
 }
 
 /** 再生の場所（読んだ絵・読んでいる間と読めなかったときはサムネ・何も選んでいないとき） */
@@ -625,23 +910,27 @@ function syncStage(): void {
 }
 
 function bindSeek(el: HTMLElement): void {
-  const at = (x: number) => {
+  // ★V241e (D-M3-16): 縦の全画面は時計回りに 90° 回して出すので、つまみの横は画面の縦（指の位置を回した向きで読む＝phoneLib.ts の seekRatio）
+  const at = (x: number, y: number) => {
     const r = el.getBoundingClientRect();
     const pad = 14;
-    preview.seek(frameAt((x - r.left - pad) / Math.max(1, r.width - pad * 2), preview.frameCount()));
+    preview.seek(frameAt(seekRatio(x, y, r, pad, el === E.theaterSeek && fullL?.rotated === true), preview.frameCount()));
   };
   let was = false;
   bindTrack(el, {
-    start: (x) => {
+    start: (x, y) => {
       was = preview.isPlaying();
       if (was) preview.stop(true);
       preview.setDragging(true);
-      at(x);
+      seekHeld = true; // つまみを持っている間は、絵に重ねた操作を隠さない
+      at(x, y);
     },
-    move: (x) => at(x),
+    move: (x, y) => at(x, y),
     end: () => {
       preview.setDragging(false);
+      seekHeld = false;
       if (was) void preview.start();
+      else if (ovApplies()) ovEvent("sync");
       was = false;
     },
   });
@@ -661,7 +950,11 @@ function renderShelf(): void {
   const count = txt("mb-lib-sub mb-num", t("lib.shelf.count.label", { count: list.length }));
   const head = E.shelfHead;
   const useButton = !layout || layout.folded;
-  if (useButton) {
+  if (phoneL()) {
+    // ★V241e (REQ v0.6 §6): スマホは、アルバムの段（検索・アルバムのボタン・並び順）。棚の頭は出さない
+    head.replaceChildren();
+    renderAlbumBar(counts, sortBtn);
+  } else if (useButton) {
     const ab = popBtn("mb-lib-albumbtn", mt("mb.lib.albumPick.title", { album: sel.album }), "albums", icon("folder-open", 22), txt("mb-lib-albumname", search ? t("lib.shelf.searching.label", { query: search.trim() }) : sel.album), count, icon(pop === "albums" ? "chev-up" : "chev-down", 18));
     head.replaceChildren(ab, sortBtn);
   } else {
@@ -670,7 +963,8 @@ function renderShelf(): void {
   const grid = E.grid;
   const top = grid.scrollTop;
   if (list.length === 0) {
-    grid.replaceChildren(search ? h("div", "mb-lib-emptybox", txt("mb-lib-emptytitle", mt("mb.lib.empty.title"))) : h("div", "mb-lib-emptybox", txt("mb-lib-emptytitle", mt("mb.lib.empty.title")), (counts.size > 1 ? txt("mb-lib-emptymsg", mt("mb.lib.empty.msg")) : null)));
+    // ★V241g (D-M3-32): 検索の字があって当たりが 0 のときは「見つかりませんでした」（作品があるのに無いと読めないように）。iPad も同じ文
+    grid.replaceChildren(search.trim() ? h("div", "mb-lib-emptybox", txt("mb-lib-emptytitle", mt("mb.lib.search.none.title"))) : h("div", "mb-lib-emptybox", txt("mb-lib-emptytitle", mt("mb.lib.empty.title")), (counts.size > 1 ? txt("mb-lib-emptymsg", mt("mb.lib.empty.msg")) : null)));
   } else {
     const box = scrollBoxOf(grid, "y");
     grid.replaceChildren(
@@ -708,6 +1002,80 @@ function renderShelf(): void {
     });
   }
   void loadThumbs(list);
+}
+
+/** ★V241e (REQ v0.6 §6・D-M3-19): スマホのアルバムの段。検索（タップで欄と［×］に替わる）・アルバムのボタン（横に送れる・最後に［＋ アルバム］）・並び順。
+ *  アルバムのボタン: タップで選ぶ。選んでいるものをもう一度タップするか長押しで、小さな一覧（名前を変える・削除）。決まりは phoneLib.ts の albumTap */
+function renderAlbumBar(counts: Map<string, number>, sortBtn: HTMLElement): void {
+  const bar = E.albumBar;
+  if (search) searching = true;
+  if (searching) {
+    // 欄を入れ直すとフォーカスが外れる（キーボードが閉じる）ので、もう置いてあれば触らない
+    if (E.searchBox.parentElement === bar) return;
+    bar.replaceChildren(E.searchBox, iconBtn("mb-plib-ibtn", mt("mb.lib.search.close.title"), "close", () => endSearch()));
+    return;
+  }
+  if (E.searchBox.parentElement === bar) E.top.insertBefore(E.searchBox, E.topSpacer);
+  const left = bar.querySelector<HTMLElement>(".mb-plib-chips")?.scrollLeft ?? -1;
+  const chip = (a: string) => {
+    const on = a === sel.album;
+    const b = btn(`mb-plib-chip${on ? " mb-on" : ""}${on && pop === "album" ? " mb-open" : ""}`, a, () => chipTap(a, "tap"), txt("mb-plib-chipname", a), txt("mb-lib-count mb-num", String(counts.get(a) ?? 0)));
+    b.dataset.chip = a;
+    if (on) b.setAttribute("data-pop-anchor", "album");
+    let held = false;
+    bindHold(b, {
+      hold: () => {
+        held = true;
+        chipTap(a, "hold");
+      },
+      drop: (_x, _y, cancelled) => {
+        if (!held && !cancelled) actOf(b)?.act();
+        held = false;
+      },
+    });
+    return b;
+  };
+  const add = btn("mb-plib-chip mb-plib-addchip", mt("mb.lib.album.new.title"), () => void addAlbum(), icon("add", 18), txt("", mt("mb.lib.album.new.btn")));
+  const chips = h("div", "mb-plib-chips", ...listing.albums.map(chip), add);
+  sortBtn.classList.add("mb-plib-ibtn");
+  phoneNameHold(sortBtn, true);
+  const sb = iconBtn("mb-plib-ibtn mb-plib-searchbtn", mt("mb.lib.search.open.title"), "zoom", () => startSearch());
+  phoneNameHold(sb, true);
+  bar.replaceChildren(sb, chips, sortBtn);
+  const box = scrollBoxOf(chips, "x");
+  chips.querySelectorAll<HTMLElement>(".mb-plib-chip").forEach((el) => bindScroll(el, box, "x"));
+  // 送った位置は保つ。初めて描くときと、選んでいるボタンが見えていないときは、見える所まで送る
+  if (left >= 0) chips.scrollLeft = left;
+  const on = chips.querySelector<HTMLElement>(".mb-plib-chip.mb-on");
+  if (on && (on.offsetLeft < chips.scrollLeft || on.offsetLeft + on.offsetWidth > chips.scrollLeft + chips.clientWidth)) chips.scrollLeft = Math.max(0, on.offsetLeft - 8);
+}
+
+function chipTap(a: string, how: "tap" | "hold"): void {
+  const act = albumTap(sel.album, a, how, false);
+  if (act === "menu") {
+    togglePop("album");
+    return;
+  }
+  selectAlbum(a);
+  // 選べなかった（その間に一覧が取り直されて、そのアルバムが無くなった）ときは開かない＝ほかのアルバムの一覧を開かない
+  if (act === "select-menu" && sel.album === a) openPop("album");
+}
+
+function startSearch(): void {
+  if (searching) return;
+  closePop();
+  searching = true;
+  renderShelf();
+  E.search.focus();
+}
+
+function endSearch(): void {
+  if (!searching && !search) return;
+  searching = false;
+  search = "";
+  (E.search as HTMLInputElement).value = "";
+  if (document.activeElement === E.search) E.search.blur();
+  renderShelf();
 }
 
 /** いま棚に見えている札（上下に 1 段ぶんの余裕）の作品 */
@@ -774,6 +1142,7 @@ function closePop(): void {
   popWork = null;
   E.pop.hidden = true;
   E.pop.replaceChildren();
+  if (E.popScrim) E.popScrim.hidden = true;
   renderOps();
   renderShelf();
 }
@@ -806,6 +1175,23 @@ function openPop(which: Exclude<Pop, null>, anchorEl?: HTMLElement): void {
     const from = target?.album ?? sel.album;
     const rows = listing.albums.filter((a) => a !== from).map((a) => menuRow(a, null, () => void moveWork(target, a), "mb-lib-albumpick", txt("mb-lib-count mb-num", String(counts.get(a) ?? 0))));
     el.replaceChildren(txt("mb-lib-pophead", mt("mb.lib.moveTo.title")), h("div", "mb-lib-poprows", ...(rows.length ? rows : [txt("mb-lib-hint", t("lib.moveTo.noAlbums.toast"))])));
+  } else if (which === "more" && phoneL()) {
+    // ★V241e (REQ v0.6 §6): スマホの［⋯］の小さな一覧（別のアルバムへ移動・名前を変える・ギャラリーに投稿〔準備中〕・削除）。
+    //  どれも、今ある手続きを呼ぶだけ（移動＝今の移し先の一覧 → moveWork・名前＝renameWork・削除＝deleteWork）
+    el.replaceChildren(
+      menuRow(t("lib.chip.move.title"), "folder-open", () => openPop("move")),
+      menuRow(mt("mb.lib.rename.btn"), "pen", () => void renameWork(target)),
+      menuRow(mt("mb.more.post.btn"), "post", null, "mb-plib-soonrow", txt("mb-plib-soontag", mt("mb.lib.soon.tag.label"))),
+      menuRow(mt("mb.lib.delete.btn"), "trash", () => void deleteWork(target), "mb-warn-text")
+    );
+  } else if (which === "album") {
+    // ★V241e (D-M3-19): 選んでいるアルバムの小さな一覧（名前を変える・削除〔作品が入っていないときだけ押せる＝薄く出し、押すと理由〕）。
+    //  今ある手続き（renameAlbum・deleteAlbum）を呼ぶだけ
+    const n = counts.get(sel.album) ?? 0;
+    el.replaceChildren(
+      menuRow(mt("mb.lib.rename.btn"), "pen", () => void renameAlbum()),
+      menuRow(mt("mb.lib.delete.btn"), "trash", () => void deleteAlbum(), `mb-warn-text${n > 0 ? " mb-dim" : ""}`)
+    );
   } else if (which === "more") {
     el.replaceChildren(menuRow(mt("mb.lib.rename.btn"), "pen", () => void renameWork(target)), menuRow(mt("mb.lib.delete.btn"), "trash", () => void deleteWork(target), "mb-warn-text"));
   } else if (which === "work") {
@@ -834,9 +1220,13 @@ function openPop(which: Exclude<Pop, null>, anchorEl?: HTMLElement): void {
     requestAnimationFrame(fitAlbumOps);
   }
   el.hidden = false;
+  // ★V241e: スマホの小さな一覧（⋯・移動先・アルバム・並び順）は、外をタップすると閉じるだけ（その 1 回は下のものを動かさない）。
+  //  作品を長押ししたメニューと、運ぶときの落とし先の一覧は、今までどおり（下のものに触れる）
+  if (E.popScrim) E.popScrim.hidden = !(phoneL() && !dragging && (which === "more" || which === "album" || which === "sort" || (which === "move" && !anchorEl)));
   renderOps();
   renderShelf();
   positionPop(which, anchorEl);
+  if (ovApplies()) ovEvent("sync");
   if (which === "albums") {
     const on = el.querySelector<HTMLElement>(".mb-lib-album.mb-on");
     const rows = el.querySelector<HTMLElement>(".mb-lib-albumrows");
@@ -845,13 +1235,54 @@ function openPop(which: Exclude<Pop, null>, anchorEl?: HTMLElement): void {
 }
 
 /** 浮かぶものの位置: 押したボタンのすぐ上（移動先・その他）か、すぐ下（並び順・アルバムの一覧）。画面の内に収める */
-function positionPop(which: Exclude<Pop, null>, anchorEl?: HTMLElement): void {
+function positionPop(which: Exclude<Pop, null>, anchorEl?: HTMLElement, again = false): void {
   const el = E.pop;
   const { w, h: hh } = screenSize();
-  const anchor = anchorEl ?? root?.querySelector<HTMLElement>(`[data-pop-anchor="${which === "work" ? "more" : which}"]`) ?? null;
+  const PL = phoneL();
+  el.style.width = "";
+  if (PL && which === "albums" && dragging) {
+    // ★V241g (D-M3-30): スマホでは、運ぶときの落とし先の一覧を、運び始めた指の下に掛けない所へ置く（画面と安全域の内）。
+    //  アルバムのボタン（data-pop-anchor="albums"）はスマホに無いので、指の位置から決める（phoneLib.ts の dropPlace）。
+    //  指の位置は、運び始めたときに置いた札（ghost）の位置（dragMove は openPop のあとで札を動かす）
+    const fx = parseFloat(dragging.ghost.style.left);
+    const fy = parseFloat(dragging.ghost.style.top);
+    el.style.maxHeight = "";
+    const at = Number.isFinite(fx) && Number.isFinite(fy) ? dropPlace(w, hh, safeInsets(), fx, fy, el.offsetWidth, el.offsetHeight) : null;
+    if (at) {
+      el.style.left = `${at.left}px`;
+      el.style.top = `${at.top}px`;
+      el.style.bottom = "auto";
+      el.style.maxHeight = `${at.maxH}px`;
+      el.style.width = at.width < el.offsetWidth ? `${at.width}px` : "";
+      // 一覧の高さは、開いたすぐあとに少し変わる（運んでいる間の印と下の操作の段の詰め＝シミュレーターで 458 → 470）。
+      //  次のこまで、本当の高さでもう 1 回だけ置き直す（指の下に掛けないため）
+      if (!again)
+        requestAnimationFrame(() => {
+          if (pop === "albums" && dragging && phoneL()) positionPop("albums", undefined, true);
+        });
+      return;
+    }
+  }
+  // スマホの移動先の一覧は、［⋯］の下（移動のボタンが無い）
+  const anchor = anchorEl ?? root?.querySelector<HTMLElement>(`[data-pop-anchor="${which === "work" || (PL && which === "move") ? "more" : which}"]`) ?? null;
   const r = anchor?.getBoundingClientRect();
   if (!r) return;
   el.style.maxHeight = "";
+  if (PL && !anchorEl && (which === "more" || which === "move" || which === "album" || which === "sort")) {
+    // ★V241e: スマホの小さな一覧は、ボタンの下・右端を揃える（アルバムは左端）。画面の内に収める（phoneLib.ts の menuPlace）
+    //  一覧の全部の高さで決める（下に入らなければボタンの上へ＝行を送らなくても全部見える）。上にも下にも入らない低い画面だけ、
+    //  広いほうに置いて送れる高さにする（SE の縦で、下へ置いて縮めると最後の行が画面の下に隠れた）
+    const pw0 = el.offsetWidth;
+    const full = el.offsetHeight;
+    const at = menuPlace(r, full, w, hh, which === "album" ? "left" : "right", pw0);
+    const below = at.top >= r.bottom;
+    const room = below ? hh - 8 - at.top : r.top - 4 - 8;
+    el.style.left = `${at.left}px`;
+    el.style.top = `${at.top}px`;
+    el.style.bottom = "auto";
+    if (full > room) el.style.maxHeight = `${Math.max(PLIB.menuRow * 2, room)}px`;
+    return;
+  }
   const below = which === "sort" || which === "albums" || (which === "work" && r.top < hh / 2) || (which === "move" && !!anchorEl && r.top < hh / 2);
   const pw = el.offsetWidth;
   let left = which === "sort" ? r.right - pw : which === "albums" ? r.left : r.left;
@@ -903,9 +1334,15 @@ function setTheater(on: boolean): void {
   theaterBarTimer = null;
   if (!on) {
     E.theater?.remove();
-    for (const k of ["theater", "theaterCanvas", "theaterBar", "theaterPlay", "theaterLoop", "theaterSound", "theaterSeek", "theaterSeekFill", "theaterSeekKnob", "theaterPos", "theaterClose"]) delete E[k];
+    for (const k of ["theater", "theaterCanvas", "theaterBar", "theaterPlay", "theaterLoop", "theaterSound", "theaterSeek", "theaterSeekFill", "theaterSeekKnob", "theaterPos", "theaterClose", "theaterFrame", "theaterUi", "theaterBig", "theaterSub"]) delete E[k];
+    fullL = null;
     preview.draw();
     syncTransport();
+    ovEvent("poke"); // ★V241e: 全画面を切り替えると、絵に重ねた操作が出る
+    return;
+  }
+  if (phoneL()) {
+    buildPhoneTheater();
     return;
   }
   const cv = document.createElement("canvas");
@@ -952,8 +1389,93 @@ function setTheater(on: boolean): void {
   syncTransport();
 }
 
+/** ★V241e (REQ v0.6 §7-2・§6-1・D-M3-16): スマホの全画面。黒い地・絵は高さいっぱい・左上に［×］と題・真ん中に大きい再生・下に帯
+ *  （再生・前のコマ・「6/12」・次のコマ・つまみ・ループ・音・全画面をやめる）。作品のボタンと［⋯］は出さない。
+ *  出し入れは横のライブラリと同じ決まり（絵をタップで出す／隠す・再生中は 3 秒）。縦では、時計回りに 90° 回して出す（置き方は phoneLib.ts の phoneFullLayout） */
+function buildPhoneTheater(): void {
+  const cv = document.createElement("canvas");
+  cv.width = 320;
+  cv.height = 240;
+  cv.className = "mb-lib-canvas";
+  E.theaterCanvas = cv;
+  const pic = h("div", "mb-plib-fullpic", cv);
+  pic.setAttribute("role", "button");
+  const round = (name: string, ic: MobileIconId, act: () => void, cls = "") => iconBtn(`mb-lib-round ${cls}`, name, ic, act);
+  E.theaterPlay = round(mt("mb.lib.play.title"), "play", () => preview.toggle(), "mb-lib-play");
+  E.theaterLoop = round(t("ed.tl.loop.title"), "loop", () => preview.toggleLoop());
+  E.theaterSound = round(mt("mb.lib.sound.title"), "listen", () => preview.toggleMute());
+  E.theaterSeekFill = h("span", "mb-lib-seekfill");
+  E.theaterSeekKnob = h("span", "mb-lib-seekknob");
+  E.theaterSeek = h("div", "mb-lib-seek", h("span", "mb-lib-seektrack", E.theaterSeekFill), E.theaterSeekKnob);
+  E.theaterSeek.setAttribute("role", "slider");
+  bindSeek(E.theaterSeek);
+  E.theaterPos = txt("mb-lib-pos mb-num", "");
+  const w = workOf(sel.work);
+  E.theaterSub = txt("mb-plib-sub", "");
+  const title = h("div", "mb-plib-titlebox mb-plib-fulltitle", txt("mb-lib-name", w ? displayName(w.name) : ""), E.theaterSub);
+  E.theaterClose = iconBtn("mb-lib-round mb-plib-fullclose", mt("mb.lib.theater.close.title"), "close", () => setTheater(false), 24);
+  E.theaterBig = btn("mb-plib-bigplay", mt("mb.lib.play.title"), () => preview.toggle(), icon("play", 34));
+  E.theaterBar = h(
+    "div",
+    "mb-plib-bar mb-plib-fullbar",
+    E.theaterPlay,
+    round(t("ed.tl.prev.title"), "prev", () => preview.step(-1)),
+    E.theaterPos,
+    round(t("ed.tl.next.title"), "next", () => preview.step(1)),
+    E.theaterSeek,
+    E.theaterLoop,
+    E.theaterSound,
+    round(mt("mb.lib.theater.close.title"), "focus-exit", () => setTheater(false))
+  );
+  E.theaterUi = h("div", "mb-plib-fullui", E.theaterClose, title, E.theaterBig, E.theaterBar);
+  E.theaterFrame = h("div", "mb-plib-fullframe", pic, E.theaterUi);
+  E.theater = h("div", "mb-lib-theater mb-plib-full", E.theaterFrame);
+  bindAct(pic, () => ovEvent("tap"));
+  // 操作に触れたら、出したまま 3 秒を数え直す
+  E.theaterUi.addEventListener("pointerdown", () => ovEvent("poke"), true);
+  root?.append(E.theater);
+  placeTheater();
+  preview.draw();
+  syncTransport();
+  ovEvent("poke");
+}
+
+function placePhoneTheater(): void {
+  const PL = phoneL();
+  if (!PL || !E.theaterFrame) {
+    setTheater(false);
+    return;
+  }
+  const { w, h: hh } = screenSize();
+  const L = phoneFullLayout(w, hh, safeInsets(), cameraSide(), PL.kind === "narrow");
+  fullL = L;
+  const px = (el: HTMLElement, r: { x: number; y: number; w?: number; h?: number }) => {
+    el.style.left = `${r.x}px`;
+    el.style.top = `${r.y}px`;
+    if (r.w !== undefined) el.style.width = `${r.w}px`;
+    if (r.h !== undefined) el.style.height = `${r.h}px`;
+  };
+  const f = E.theaterFrame;
+  f.style.width = `${L.W}px`;
+  f.style.height = `${L.H}px`;
+  f.style.transform = L.rotated ? rotatedMatrix(L.H) : "";
+  E.theater.classList.toggle("mb-plib-rot", L.rotated);
+  px(f.querySelector<HTMLElement>(".mb-plib-fullpic")!, L.pic);
+  px(E.theaterClose, L.close);
+  const title = f.querySelector<HTMLElement>(".mb-plib-fulltitle")!;
+  px(title, L.title);
+  title.style.maxWidth = `${L.title.maxW}px`;
+  px(E.theaterBig, L.bigPlay);
+  px(E.theaterBar, L.bar);
+  ovPaint();
+}
+
 function placeTheater(): void {
   if (!E.theater) return;
+  if (E.theaterFrame) {
+    placePhoneTheater();
+    return;
+  }
   const { w, h: hh } = screenSize();
   const L = theaterLayout(w, hh, window.devicePixelRatio || 1);
   if (!L) {
@@ -975,7 +1497,7 @@ function placeTheater(): void {
 
 /** 帯を絵に重ねる端末では、再生中に 3 秒触らなければ帯を隠す（押すと出る＝U-24）。touched＝いま触った */
 function theaterTouched(touched: boolean): void {
-  if (!E.theaterBar) return;
+  if (!E.theaterBar || E.theaterFrame) return; // ★V241e: スマホの全画面の出し入れは ovEvent（phoneLib.ts の ovStep）
   const overlay = E.theater.classList.contains("mb-overlay");
   if (touched) E.theaterBar.classList.remove("mb-hide");
   if (theaterBarTimer && (touched || !preview.isPlaying() || !overlay)) {
@@ -1636,21 +2158,86 @@ export async function startLibrary(d: LibraryDeps): Promise<void> {
       resume: () => {
         // 前に出てきた: 外（ファイル App など）で変わっていれば取り直す（iOS では visibilitychange が来ないので、Tauri の知らせで）
         if (!screen && root) void refreshIfChanged();
+        // ★V237 (A-181): 取り込めずに受け取りの印へ戻した物があれば、もう一度選ぶ箱を出す（描く画面の間はライブラリへ戻ったとき）
+        if (requeuePending()) {
+          if (screen || busy || settingsUi) receivedPending = true;
+          else void onReceived();
+        }
       },
     });
-    window.addEventListener("resize", () => {
+    const relayout = () => {
       if (!root || screen) return;
+      // ★V241e (REQ v0.6 §8): スマホで検索の欄に字を打っている間、キーボードで頁が低くなっただけ（幅は同じ）なら、置き直さない
+      //  （再生と一覧を作り直さない・欄からフォーカスを外さない）。キーボードを閉じたら、欄の blur のあとで置き直す
+      const now = screenSize();
+      const PLk = phoneL();
+      // キーボードで頁が低くなっただけか: 幅は同じで低くなり、字を打つ欄にフォーカスがある（か、外れてすぐ＝閉じている途中）。
+      //  iPhone はキーボードで頁の高さも縮む（V241c の★11）。その高さで置き方を決めると、縦が「低」と数えられて案内になる
+      const ae = document.activeElement;
+      const typing = !!ae && /^(INPUT|TEXTAREA)$/.test(ae.tagName);
+      // 見えている高さ: 頁の高さ（innerHeight）と、見えている所の高さ（visualViewport）の小さいほう。iPhone は、キーボードが出ても
+      //  頁の高さがすぐには縮まないことがある（字を打ち始めてから縮む）
+      const vis = Math.min(now.h, Math.round(window.visualViewport?.height ?? now.h));
+      // 検索の欄にフォーカスがある間は、幅が同じなら作り直さない（作り直すとフォーカスが外れて検索が閉じた＝SE の縦）。
+      //  キーボードで見えている所が低くなっていれば、欄と一覧を寄せるだけ
+      const searchHeld = !!PLk && ae === E.search && now.w === placedW;
+      if (searchHeld && !(vis < placedH - 60)) return;
+      if (PLk && now.w === placedW && vis < placedH - 60 && (typing || Date.now() - typedAt < 1200)) {
+        if (ae !== E.search) return;
+        // 縦（狭）は、アルバムの段（検索の欄）と一覧が画面の下のほうにあるので、低くなった頁では隠れる。
+        //  欄と一覧を、上の帯のすぐ下から見えている高さいっぱいに置く（再生と操作の上に重ねる）。閉じたら place() が元へ戻す
+        if (PLk.kind === "narrow") {
+          root.classList.add("mb-plib-kbsearch");
+          E.shelf.style.top = `${PLk.stage.y}px`;
+          E.shelf.style.height = `${Math.max(120, vis - PLk.stage.y)}px`;
+          // OS が欄を見せるために頁を送っていたら、戻す（欄はもう見える所にある）
+          window.scrollTo(0, 0);
+          requestAnimationFrame(() => {
+            window.scrollTo(0, 0);
+            E.search.scrollIntoView({ block: "nearest" });
+          });
+        }
+        return;
+      }
+      // 検索の欄に字を打っている途中で端末を回した（幅が変わった）: キーボードを閉じてから置き直す（字は残る）。
+      //  キーボードで低くなった高さのまま新しい向きの置き方を決めると、欄がキーボードの下に隠れる。閉じたあとの知らせで、もう一度置き直す
+      if (PLk && ae === E.search && now.w !== placedW) E.search.blur();
       abortDrag(); // ★V227 (X-2): 回転・大きさの変化
       closePop();
       place();
       renderOps();
       renderShelf();
+    };
+    window.addEventListener("resize", relayout);
+    // iPhone は、キーボードの出入りを window の resize では知らせない（見えている所の大きさの知らせだけ）
+    window.visualViewport?.addEventListener("resize", relayout);
+    // 縦で検索の欄を上へ重ねている間は、OS が頁を送っても戻す（欄は見える所にある）
+    const unpan = () => {
+      if (root?.classList.contains("mb-plib-kbsearch") && (window.scrollY !== 0 || document.documentElement.scrollTop !== 0)) window.scrollTo(0, 0);
+    };
+    window.visualViewport?.addEventListener("scroll", unpan);
+    window.addEventListener("scroll", unpan);
+    document.addEventListener("focusout", (e) => {
+      if (/^(INPUT|TEXTAREA)$/.test((e.target as Element | null)?.tagName ?? "")) typedAt = Date.now();
     });
+    // ★V241e (REQ v0.6 §7-1): 端末を回したとき、大きさの知らせが、向き（カメラの側）の値が替わる前に来ることがある。
+    //  向きの知らせと、少しあとにも、カメラの側が置いた形と違っていれば置き直す（違わなければ何もしない＝開いている一覧を閉じない）
+    const recheck = () => {
+      const PL = phoneL();
+      if (!root || screen || !PL || PL.kind !== "low" || PL.camera === cameraSide()) return;
+      relayout();
+    };
+    window.addEventListener("orientationchange", () => {
+      recheck();
+      setTimeout(recheck, 350);
+    });
+    window.addEventListener("resize", () => setTimeout(recheck, 350));
     // ハードウェアキーボード: Esc で、全画面 → 浮かぶもの の順に閉じる（設定と確認の箱は、それぞれが先に受ける）
     window.addEventListener("keydown", (e) => {
       if (e.code !== "Escape" || e.repeat || !root || screen || settingsUi || dialogOpen()) return;
       if (theater) setTheater(false);
       else if (pop) closePop();
+      else if (phoneL() && searching) endSearch(); // ★V241e: スマホの検索の欄
     });
   }
   // ★Android の戻るボタン（V224 の A-4・L-13）: 全画面で見ている間は全画面をやめる・設定の画面が出ていれば設定を閉じる・
@@ -1669,6 +2256,8 @@ export async function startLibrary(d: LibraryDeps): Promise<void> {
         closeSettings: () => settingsUi?.close(),
         popShown: () => pop !== null,
         closePop,
+        searchShown: () => !!phoneL() && searching,
+        closeSearch: () => endSearch(),
       }) !== "pass"
   );
   await refresh(null);
@@ -1693,7 +2282,9 @@ export function libraryDebug(): string {
     return `${Math.round(r.left * 2) / 2},${Math.round(r.top * 2) / 2},${Math.round(r.width * 2) / 2}x${Math.round(r.height * 2) / 2}`;
   };
   const s = screenSize();
-  return `win=${s.w}x${s.h} shape=${layout?.kind ?? "guide"} folded=${folded ? 1 : 0} tight=${layout?.spacing.tight ? 1 : 0} scale=${layout?.scale ?? 0} rows=${layout?.opsRows ?? 0} albums=${rect(E.albums)} preview=${rect(E.preview)} ops=${rect(E.ops)} shelf=${rect(E.shelf)} paints=${preview.paints} awake=${preview.awakeCount()} playing=${preview.isPlaying() ? 1 : 0} works=${listing.works.length} sel=${sel.work ? 1 : 0} sort=${sort}`;
+  const PL = phoneL();
+  const ph = PL ? ` top=${rect(E.top)} row1=${rect(E.row1)} albumBar=${rect(E.albumBar)} grid=${rect(E.grid)} topname=${root.dataset.topname ?? "-"} cam=${PL.camera ?? "-"} ov=${ov.shown ? 1 : 0} pop=${pop ?? "-"} searching=${searching ? 1 : 0} full=${fullL ? (fullL.rotated ? "rot" : "flat") : "-"} fullBar=${rect(E.theaterBar)} fullSeek=${rect(E.theaterSeek)} fullClose=${rect(E.theaterClose)} at=${preview.frameIndex() + 1}/${preview.frameCount()}` : "";
+  return `${ph ? ph.trim() + " " : ""}win=${s.w}x${s.h} shape=${layout?.kind ?? "guide"} folded=${folded ? 1 : 0} tight=${layout?.spacing.tight ? 1 : 0} scale=${layout?.scale ?? 0} rows=${layout?.opsRows ?? 0} albums=${rect(E.albums)} preview=${rect(E.preview)} ops=${rect(E.ops)} shelf=${rect(E.shelf)} paints=${preview.paints} awake=${preview.awakeCount()} playing=${preview.isPlaying() ? 1 : 0} works=${listing.works.length} sel=${sel.work ? 1 : 0} sort=${sort}`;
 }
 
 /** 確かめ画面の印のビルド: 数え（7 言語・端末の大きさ）のための口。印の無いビルドは呼ばない（＝出力に入らない） */

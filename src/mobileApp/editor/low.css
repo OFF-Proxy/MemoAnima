@@ -1,0 +1,221 @@
+/* V241d (M-3・要件 docs/REQ_mobile_m3_phone.md v0.6 §5・ボード docs/handoff/V241d_boards/ の l01〜l07):
+   スマホ横（低）の描く画面の見た目。上と下のツールバー（高さ 40・下は＋下の安全域）。絵の場所はそのあいだで左右いっぱい。
+   ★色は mobile.css の変数だけ。線 2px・硬い影なし（D-M3-21）。
+   ★位置の数（ツールバーの高さ・下のツールバーの上端・パネル・小窓・［全体を見る］・地図・丸い［ツールを表示］）は JS が書く（数は editor/phone.ts の lowGeometry）。
+     ツールバーの中の並びはここ（左右 26 から・間 2・かたまりの間 9／下は 4 つのかたまりを等しい間で）＝数は lowGeometry の topX・bottomX と同じ。
+   ★ここの決まりは .mb-shape-low の下にだけ効く（広・中・狭の見た目は変えない）。狭と同じ部品の形は phone.css。 */
+
+/* ---------------- 上のツールバー（戻る・レイヤー・透かす｜再生・「6 / 12」・コマの帯・コマを足す｜保存・その他） ---------------- */
+.mb-shape-low .mb-phtop {
+  padding: 0 26px;
+  gap: 0;
+  /* 境の線は内側の影で引く（中身の高さを 40 にして、コマの当たりをツールバーの高さいっぱいにする） */
+  border-bottom: 0;
+  box-shadow: inset 0 -2px 0 var(--line);
+  align-items: flex-start;
+}
+/* ボタンは見た目 44×38。指に応える範囲を絵の場所の側（下）へ広げて 44×44（端の側へは広げない） */
+.mb-shape-low .mb-phtop .mb-btn,
+.mb-shape-low .mb-phbottom .mb-btn {
+  height: 38px;
+}
+.mb-shape-low .mb-phtop .mb-btn::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  /* ボタンの線 2 の内側から数えるので、下へ 9（＝ボタンの下の端から 7） */
+  bottom: -9px;
+}
+.mb-shape-low .mb-phbottom .mb-btn::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -7px;
+  bottom: 0;
+}
+.mb-shape-low .mb-phtop .mb-btn::after,
+.mb-shape-low .mb-phbottom .mb-btn::after {
+  inset: 2px 4px;
+}
+.mb-shape-low .mb-phtop .mb-phlayer {
+  height: 34px;
+  margin: 0 2px;
+}
+.mb-shape-low .mb-phtop .mb-phlayer::before {
+  inset: -2px -2px -12px;
+}
+.mb-shape-low .mb-phlayer-pic {
+  width: 32px;
+  height: 24px;
+}
+.mb-shape-low .mb-phsep {
+  width: 9px;
+  flex: none;
+}
+.mb-shape-low .mb-phtop .mb-btn.mb-play::after {
+  inset: 2px 5px;
+}
+.mb-shape-low .mb-phtop .mb-count {
+  height: 38px;
+  line-height: 38px;
+  min-width: 48px;
+  padding: 0 2px;
+  box-sizing: border-box;
+  flex: none;
+  text-align: center;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+/* コマの帯のコマ（見た目 40×31）。当たりはツールバーの高さいっぱい（44×39。横に送る並びなので、絵の場所の側へは広げない） */
+.mb-shape-low .mb-phtop .mb-film {
+  height: 39px;
+  margin-right: 2px;
+  padding: 0 4px;
+  gap: 4px;
+}
+.mb-shape-low .mb-film .mb-fr {
+  width: 40px;
+  height: 31px;
+}
+.mb-shape-low .mb-film .mb-fr::before {
+  content: "";
+  position: absolute;
+  inset: -6px -4px;
+}
+
+/* ---------------- 下のツールバー（取り消し・やり直し｜ツール 8 つ｜色・太さ｜ツールを隠す＝4 つのかたまりを等しい間で） ---------------- */
+.mb-shape-low .mb-phbottom {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 26px;
+}
+.mb-shape-low .mb-phbottom > * {
+  margin-top: 0;
+}
+.mb-phcluster {
+  display: flex;
+  flex: none;
+}
+/* ツールの並びは横に送る入れ物（はみ出しを切る）なので、当たりを上へ広げる分だけ入れ物も上へ広げる（見た目の位置は同じ） */
+.mb-shape-low .mb-phtools {
+  flex: 0 1 352px;
+  height: 45px;
+  margin-top: -7px;
+  padding-top: 7px;
+  box-sizing: border-box;
+}
+/* パネルの頭の題は 1 行（入らなければ JS が字を詰める＝mobileEditor.ts の mbFitLowTitles）・その他の 4 つの札は 2 列（幅 240 に 4 列では字が切れる）
+   ★V241f (REQ v0.7 §5-2): 題が全部読めるように、頭の数（レイヤーの数＝上のツールバーの札にある）は出さず、頭のボタンの見た目は 36 に詰める（当たりは 44 のまま）。
+   12 まで詰めても入らない題（利用者が付けたレイヤーやフォルダの長い名前）だけ「…」 */
+.mb-shape-low .mb-panel .mb-panel-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mb-shape-low .mb-panel > .mb-panel-head {
+  gap: 8px;
+}
+.mb-shape-low .mb-panel > .mb-panel-head > .mb-soft {
+  display: none;
+}
+.mb-shape-low .mb-panel > .mb-panel-head > .mb-sq {
+  position: relative;
+  width: 36px;
+  height: 36px;
+}
+/* 当たりは線 2 の外へ 6 ずつ（36 → 44・隣との間 8 の中で重ならない分）。Android の 48 は android.css の決まりのまま（ここより弱い選択子なので、
+   Android でも 44。V241f は android.css を変えないので、48 にするのは次の Windows の作業） */
+.mb-shape-low .mb-panel > .mb-panel-head > .mb-sq::before {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+.mb-shape-low .mb-mcards {
+  grid-template-columns: repeat(2, 1fr);
+}
+.mb-shape-low .mb-phcolor .mb-color-dot {
+  width: 26px;
+  height: 26px;
+}
+
+/* ---------------- キーボードが出ている間は、下のツールバーを出さない（上のツールバーは残す・§5-4） ---------------- */
+.mb-kb-low.mb-shape-low .mb-phbottom,
+.mb-kb-low.mb-shape-low .mb-phzoom,
+.mb-kb-low.mb-shape-low .mb-phmap {
+  display: none;
+}
+
+/* ★V241e (要件 v0.6 §5-4・A-192): キーボードが出ている間、文字の欄にフォーカスのあるパネルは、頭を出さず、欄を低くする
+   ＝欄と、そのすぐ下の［やめる］［決定］が、キーボードの上の帯より上に入る（iPhone 15 の横で、見えている高さは 155 ほど） */
+.mb-kb-low.mb-shape-low .mb-panel:has(textarea:focus) > .mb-panel-head {
+  display: none;
+}
+.mb-kb-low.mb-shape-low .mb-panel:has(textarea:focus) {
+  padding-top: 0;
+}
+.mb-kb-low.mb-shape-low .mb-panel textarea:focus {
+  height: 40px;
+  min-height: 0;
+}
+
+/* ---------------- パネル（幅 240・利き手の側・位置は JS） ---------------- */
+.mb-shape-low .mb-panel,
+.mb-shape-low .mb-panel-wide {
+  right: auto;
+  max-height: none;
+  padding: 0 10px 10px;
+}
+.mb-shape-low .mb-panel > * {
+  flex: none;
+}
+.mb-shape-low .mb-panel > .mb-panel-head {
+  min-height: 44px;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--panel);
+}
+/* 色のパネル: この作品の色は 5 列 */
+.mb-shape-low .mb-panel .mb-swatches {
+  grid-template-columns: repeat(5, 1fr);
+}
+
+/* ---------------- 色（5 列）と太さ（3 列×2 段と描き味）の小窓 ---------------- */
+.mb-shape-low .mb-phpop .mb-phpop-grid {
+  grid-template-columns: repeat(5, 1fr);
+}
+.mb-shape-low .mb-phpop-sizes {
+  grid-template-columns: repeat(3, 1fr);
+}
+.mb-shape-low .mb-phpop .mb-size {
+  height: 44px;
+  flex-direction: row;
+  gap: 6px;
+}
+
+/* ---------------- 広げたタイムライン（下のツールバーの上 8・位置は JS） ---------------- */
+.mb-shape-low .mb-island {
+  right: auto;
+  overflow-y: auto;
+}
+
+/* ---------------- 丸い［ツールを表示］（当たり 44×39） ---------------- */
+.mb-shape-low .mb-phshow::before {
+  content: "";
+  position: absolute;
+  inset: -1px 0 0;
+}
+
+/* ---------------- お知らせ・取り消しの表示（上のツールバーの下 8 の真ん中） ---------------- */
+.mb-phone-low .mb-toast {
+  top: var(--mb-toast-top, 48px);
+}
+.mb-shape-low .mb-undobadge {
+  top: var(--mb-toast-top, 48px);
+}

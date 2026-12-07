@@ -9,7 +9,10 @@
 // V220 (M-2b-1b・決-18): 画面の土台（色の変数・画面用の書体・文字のツールの書体）。entry.ts からは読まない（v211 [E]）
 import "./mobile.css";
 import "./editor/editor.css";
+import "./editor/phone.css";
+import "./editor/low.css"; // ★V241b: スマホ横（低）の描く画面
 import "./screens.css";
+import "./phoneScreens.css";
 import { applyBootSettings } from "./settings/apply";
 import { tauriMobilePort } from "../mobile/tauriPort";
 import type { LibraryInit, MobilePort, ResumeItem } from "../mobile/port";
@@ -87,6 +90,9 @@ export async function startMobileApp(info: MobileAppInfo): Promise<void> {
   if (info.os === "android") {
     const { applyAndroidLook } = await import("./android/androidLook");
     applyAndroidLook();
+    // ★V242: Android の WebView だけの「抜ける押し」（指を離したあとの互換のマウスの出来事が、同じ場所に出た OS の選ぶ部品を開く）を止める
+    const { installGhostClickGuard } = await import("./android/ghostClick");
+    installGhostClickGuard();
   }
   // ★V224 (A-4): Android は戻るボタンをアプリで受ける（Activity を壊さない。登録の無い画面では裏へ回す）
   if (info.os === "android") {

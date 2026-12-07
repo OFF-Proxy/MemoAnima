@@ -83,3 +83,109 @@
   border-radius: 4px;
   background: var(--panel);
 }
+
+/* V236 (部C・A-161 の②): 音声のシート（曲と効果音）。部品は確認の箱・区切りのボタン・つまみ。色は mobile.css の変数だけ。当たりは 44 */
+.mb-au-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding-top: 10px;
+  border-top: 2px solid var(--sep);
+}
+.mb-au-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  min-width: 0;
+}
+.mb-au-status {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.mb-au-wave {
+  display: block;
+  width: 100%;
+  height: 96px;
+  border: 2px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+  touch-action: none;
+}
+.mb-au-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.mb-au-cap,
+.mb-au-unit {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.mb-au-num {
+  width: 104px;
+}
+.mb-au-range {
+  display: flex;
+  flex: 1 1 180px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 44px;
+}
+.mb-au-range .mb-range-num {
+  min-width: 48px;
+  text-align: right;
+}
+.mb-dlg-btn.mb-au-btn {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  width: auto;
+  padding: 4px 12px;
+}
+.mb-dlg-btn.mb-au-btn.mb-on {
+  background: var(--yellow);
+  color: var(--ink-on-accent);
+}
+.mb-au-se-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px;
+  border: 2px solid var(--sep);
+  border-radius: 8px;
+}
+.mb-au-se-row .mb-au-range {
+  flex: 0 0 auto;
+}
+.mb-au-se-name {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  gap: 6px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+}
+.mb-au-se-nm {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

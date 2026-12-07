@@ -631,6 +631,12 @@ pub struct OutFinishArgs {
 pub struct TagArgs {
     pub tag: String,
 }
+/// ★V237 (A-181): 受け取りを引き取る画面の印（ページを開くたびに変わる字）
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecvArgs {
+    pub screen: String,
+}
 /// ネイティブの画面へ渡す（共有・保存。結果は window.__mbIoDone(req, 結果) で返る）
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -747,8 +753,12 @@ pub fn args_out_abort(io: &iotmp::IoDirs, a: &TagArgs) -> Result<(), Refusal> {
 pub fn args_out_work(d: &Dirs, io: &iotmp::IoDirs, a: &WorkArgs) -> Result<String, Refusal> {
     iotmp::out_copy_work(d, io, &a.album, &a.name)
 }
-pub fn none_in_received(io: &iotmp::IoDirs) -> Result<Vec<iotmp::InItem>, Refusal> {
-    iotmp::in_take_received(io)
+pub fn args_in_received(io: &iotmp::IoDirs, a: &RecvArgs) -> Result<Vec<iotmp::InItem>, Refusal> {
+    iotmp::in_take_received(io, &a.screen)
+}
+/// ★V237 (A-181): 取り込みに失敗した受け取りを、受け取りの印に戻す
+pub fn args_in_requeue(io: &iotmp::IoDirs, a: &TagArgs) -> Result<(), Refusal> {
+    iotmp::in_requeue(io, &a.tag)
 }
 pub fn args_in_sniff(io: &iotmp::IoDirs, a: &TagArgs) -> Result<iotmp::Sniffed, Refusal> {
     iotmp::in_sniff(io, &a.tag)
@@ -1065,9 +1075,15 @@ pub fn mobile_aac_encode(app: tauri::AppHandle, webview: tauri::Webview, args: A
 }
 
 #[tauri::command]
-pub fn mobile_in_received(app: tauri::AppHandle) -> Result<Vec<iotmp::InItem>, String> {
+pub fn mobile_in_received(app: tauri::AppHandle, args: RecvArgs) -> Result<Vec<iotmp::InItem>, String> {
     let io = io_dirs_from_app(&app)?;
-    none_in_received(&io).map_err(String::from)
+    args_in_received(&io, &args).map_err(String::from)
+}
+
+#[tauri::command]
+pub fn mobile_in_requeue(app: tauri::AppHandle, args: TagArgs) -> Result<(), String> {
+    let io = io_dirs_from_app(&app)?;
+    args_in_requeue(&io, &args).map_err(String::from)
 }
 
 #[tauri::command]
@@ -1122,6 +1138,11 @@ pub fn mobile_library_notes(app: tauri::AppHandle) -> Result<Vec<iotmp::LibraryN
 pub fn sweep_io(app: &tauri::AppHandle) {
     if let Ok(io) = io_dirs_from_app(app) {
         let _ = iotmp::cleanup(&io, true, std::time::SystemTime::now());
+    }
+    // ★V234 (A-168 の 3): iOS の選ぶ道の一時の写し（アプリの tmp の memoanima-pick-*）の古いもの
+    #[cfg(target_os = "ios")]
+    {
+        let _ = iotmp::cleanup_pick_dirs(&std::env::temp_dir(), std::time::SystemTime::now());
     }
 }
 
@@ -1273,6 +1294,8 @@ pub const COMMANDS: &[&str] = &[
     "mobile_in_import",
     "mobile_in_read",
     "mobile_in_discard",
+    // ★V237 (A-181): 取り込みに失敗した受け取りを印に戻す
+    "mobile_in_requeue",
     "mobile_export_all_begin",
     "mobile_export_all_status",
     "mobile_export_all_cancel",
@@ -1333,6 +1356,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         mobile_in_import,
         mobile_in_read,
         mobile_in_discard,
+        mobile_in_requeue,
         mobile_export_all_begin,
         mobile_export_all_status,
         mobile_export_all_cancel,
@@ -1410,11 +1434,12 @@ pub fn dispatch(d: &Dirs, cmd: &str, payload: &serde_json::Value, body: &[u8], h
         "mobile_out_abort" => json(args_out_abort(&harness_io(d), &args::<TagArgs>(payload)?)),
         "mobile_out_work" => json(args_out_work(d, &harness_io(d), &args::<WorkArgs>(payload)?)),
         "mobile_out_share" | "mobile_out_save" | "mobile_in_pick" => Err(code::UNSUPPORTED.to_string()),
-        "mobile_in_received" => json(none_in_received(&harness_io(d))),
+        "mobile_in_received" => json(args_in_received(&harness_io(d), &args::<RecvArgs>(payload)?)),
         "mobile_in_sniff" => json(args_in_sniff(&harness_io(d), &args::<TagArgs>(payload)?)),
         "mobile_in_import" => json(args_in_import(d, &harness_io(d), &args::<InImportArgs>(payload)?)),
         "mobile_in_read" => args_in_read(&harness_io(d), &args::<InReadArgs>(payload)?).map(Reply::Raw).map_err(String::from),
         "mobile_in_discard" => json(args_in_discard(&harness_io(d), &args::<TagArgs>(payload)?)),
+        "mobile_in_requeue" => json(args_in_requeue(&harness_io(d), &args::<TagArgs>(payload)?)),
         "mobile_export_all_begin" => json(args_export_all_begin(d, &harness_io(d), &args::<ExportAllArgs>(payload)?)),
         "mobile_export_all_status" => json(args_export_all_status(&args::<JobArgs>(payload)?)),
         "mobile_export_all_cancel" => json(args_export_all_cancel(&args::<JobArgs>(payload)?)),

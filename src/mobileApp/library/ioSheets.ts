@@ -143,9 +143,25 @@ export interface ImportCtx {
 const WORK_KINDS = new Set(["workPv6", "workPv5"]);
 const NOTE_KINDS = new Set(["kwz", "ppm"]);
 
+/** ★V237 (A-181): 取り込めずに受け取りの印へ戻した物がある（次に前に出たとき、もう一度選ぶ箱を出す＝libraryScreen.ts）。
+ *  ★V238 (A-181): 立てるのは、取り込み（importTo）に失敗した物を戻したときだけ。見分けられなかった物・途中で終わった物も印には戻すが
+ *  （捨てない）、前に出たときには出し直さない（その箱には［閉じる］しか無く、利用者が止められないまま出続けるため）。
+ *  それらが出るのは、次の起動・新しい受け取りの知らせ・取り込みに失敗した物を出し直すとき */
+let requeued = false;
+export function requeuePending(): boolean {
+  return requeued;
+}
+/** ★V238: 受け取りの印に戻せなかった名札（戻す命令が断られた）。次の受け取りの頭でもう一度戻す。
+ *  戻せないままだと、同じ画面には 2 回渡らないので、アプリを開き直すまで出ない。
+ *  値＝取り込みに失敗した物か（まだ戻せないとき、出し直しの印を立て直すのは、取り込みに失敗した物が残っているときだけ） */
+const requeueRetry = new Map<string, boolean>();
+
 /** ★選ぶ箱（取り込み・受け取りで同じ）。1 件の作品なら［今のアルバムに取り込む］［すぐ編集で開く］［やめる］、それ以外は［取り込む］［やめる］。
- *  ★V232: held＝呼ぶ側がもう持っている鍵（OS の選ぶ画面を待つ間から持つ）。無ければここで取る。どちらでも終わりに放す */
-export async function chooseAndImport(ctx: ImportCtx, items: InItem[], held?: () => void): Promise<void> {
+ *  ★V232: held＝呼ぶ側がもう持っている鍵（OS の選ぶ画面を待つ間から持つ）。無ければここで取る。どちらでも終わりに放す。
+ *  ★V237 (A-181): received＝受け取った物（共有・このアプリで開く）。終わりに、取り込めた物・［やめる］を選んだ物・取り込めない形式の物は
+ *  捨てる。それ以外（取り込みに失敗した・見分けられなかった・途中で終わった）は受け取りの印に戻す（次の受け取りでもう一度出る）。
+ *  選ぶ道の物（received でない）は今までどおり全部捨てる（元のファイルは選んだ場所に残っている） */
+export async function chooseAndImport(ctx: ImportCtx, items: InItem[], held?: () => void, received = false): Promise<void> {
   if (!items.length) {
     held?.();
     return;
@@ -157,6 +173,10 @@ export async function chooseAndImport(ctx: ImportCtx, items: InItem[], held?: ()
   }
   const port = io();
   const sniffed: Sniffed[] = [];
+  /** 行き先が決まった物（取り込めた・［やめる］・取り込めない形式）＝捨てる */
+  const done = new Set<string>();
+  /** ★V238: 取り込み（importTo）に失敗した物＝戻したら、次に前に出たときにもう一度出す */
+  const failedTags = new Set<string>();
   try {
     for (const it of items) {
       try {
@@ -167,6 +187,8 @@ export async function chooseAndImport(ctx: ImportCtx, items: InItem[], held?: ()
     }
     const ok = sniffed.filter((s) => WORK_KINDS.has(s.kind) || NOTE_KINDS.has(s.kind) || s.kind === "zip");
     const bad = items.length - ok.length;
+    // 見分けて取り込めない形式だった物は、もう一度出しても同じ＝捨てる（見分けられなかった物は戻す）
+    for (const s of sniffed) if (!ok.includes(s)) done.add(s.tag);
     if (!ok.length) {
       await openDialog({ title: mt("mb.io.import.title"), titleIcon: "import", body: [mt("mb.io.unsupported.msg")], buttons: [{ label: t("export.close.btn"), value: 0 }], dismiss: 0 });
       return;
@@ -186,7 +208,10 @@ export async function chooseAndImport(ctx: ImportCtx, items: InItem[], held?: ()
       dismiss: "cancel",
       vertical: single,
     });
-    if (r.value === "cancel") return;
+    if (r.value === "cancel") {
+      for (const it of items) done.add(it.tag);
+      return;
+    }
     let placed = 0;
     let skipped = bad;
     let failed = 0;
@@ -194,11 +219,13 @@ export async function chooseAndImport(ctx: ImportCtx, items: InItem[], held?: ()
     for (const s of ok) {
       try {
         const o = await port.importTo(s.tag, album, mt("mb.io.fallback.name"));
+        done.add(s.tag);
         placed += o.placed.length;
         skipped += o.skipped;
         if (!first && o.placed[0]) first = { album: o.placed[0].album, name: o.placed[0].name, size: s.size };
       } catch (e) {
         failed++;
+        failedTags.add(s.tag);
         ctx.log(`[V231] io import refused ${e instanceof IoRefusal ? e.code : "error"}`);
         if (ok.length === 1) toast(refusalText(e));
       }
@@ -212,7 +239,16 @@ export async function chooseAndImport(ctx: ImportCtx, items: InItem[], held?: ()
     }
   } finally {
     release();
-    for (const it of items) await port.discard(it.tag).catch(() => undefined);
+    for (const it of items) {
+      if (received && !done.has(it.tag)) {
+        const back = await port.requeue(it.tag).then(
+          () => true,
+          () => false,
+        );
+        if (!back) requeueRetry.set(it.tag, failedTags.has(it.tag));
+        if (failedTags.has(it.tag)) requeued = true;
+      } else await port.discard(it.tag).catch(() => undefined);
+    }
   }
 }
 
@@ -226,7 +262,7 @@ export async function importFlow(ctx: ImportCtx): Promise<void> {
   }
   let items: InItem[] = [];
   try {
-    items = await io().pick("works", true);
+    items = dropTooBig(await io().pick("works", true));
   } catch (e) {
     release();
     ctx.log(`[V231] io pick refused ${e instanceof IoRefusal ? e.code : "error"}`);
@@ -236,7 +272,46 @@ export async function importFlow(ctx: ImportCtx): Promise<void> {
   await chooseAndImport(ctx, items, release);
 }
 
-/** 受け取ったもの（共有・このアプリで開く）。1 回の受け取りは 1 回だけ返る（Rust の印） */
+/** ★V236 (A-179 の⑥): 名札の無い印の種類（大きさで見分ける・Rust の ios_io.rs の SKIP_SLOW と同じ値）。1＝待っても読めなかった写真 */
+export const SKIP_SLOW = 1;
+
+/** ★V234 (A-168 の 1): 選ぶ道で大きすぎて飛ばした物は、名札の無い印（tag が空）で来る。外して「{n}件は大きすぎるので飛ばしました」を出す
+ *  （黙って落とさない）。受け取りの道には来ない（Rust が入れない）。
+ *  ★V236 (A-179 の⑥): 待っても読めなかった写真（1 枚 60 秒の上限）の印も同じ形で来る＝「{n}枚は読み込めなかったので飛ばしました」。
+ *  2 つが重なったら 1 つの知らせにつなげる */
+export function dropTooBig(items: InItem[]): InItem[] {
+  const marks = items.filter((i) => !i.tag);
+  const slow = marks.filter((i) => i.size === SKIP_SLOW).length;
+  const big = marks.length - slow;
+  const lines = [big > 0 ? mt("mb.io.tooBigSkipped.msg", { n: big }) : "", slow > 0 ? mt("mb.io.slowSkipped.msg", { n: slow }) : ""].filter(Boolean);
+  if (lines.length) toast(lines.join(" / "));
+  return items.filter((i) => !!i.tag);
+}
+
+/** ★V234 (A-174): 受け取ったものを取り込む。先に出し入れの鍵を取ってから引き取る（引き取りの往復の間にほかの出し入れが始まると、
+ *  1 回しか返らない受け取りを取りこぼす）。鍵が取れなければ引き取らずに "busy"（呼ぶ側が印を立てて、あとでもう一度）。
+ *  鍵は選ぶ箱に渡す（物が無ければ選ぶ箱がすぐ放す） */
+export async function receiveAndImport(ctx: ImportCtx): Promise<"busy" | "done"> {
+  const release = ioLock.acquire("import");
+  if (!release) return "busy";
+  requeued = false;
+  // ★V238: 前に戻せなかった名札を、引き取る前にもう一度戻す（戻せたら、すぐ下の引き取りで出る）。まだ戻せなければ、次に前に出たときにもう一度
+  for (const tag of [...requeueRetry.keys()]) {
+    const back = await io()
+      .requeue(tag)
+      .then(
+        () => true,
+        () => false,
+      );
+    if (back) requeueRetry.delete(tag);
+  }
+  if ([...requeueRetry.values()].some(Boolean)) requeued = true;
+  const items = await takeReceived();
+  await chooseAndImport(ctx, items, release, true);
+  return "done";
+}
+
+/** 受け取ったもの（共有・このアプリで開く）。同じ画面には 1 回だけ返る（Rust の印・★V237: 取り込めなかった物は requeue で戻す） */
 export async function takeReceived(): Promise<InItem[]> {
   try {
     return await io().received();

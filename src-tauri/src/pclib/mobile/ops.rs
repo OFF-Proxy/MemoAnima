@@ -225,6 +225,10 @@ pub fn move_work(d: &Dirs, album: &str, name: &str, dest_album: &str) -> Result<
 /// ★アルバムを作る（使われている名前＝大小・NFC を無視して同じ名前のものがあれば断る・予約名に `_`・長すぎれば断る）
 pub fn create_album(d: &Dirs, name: &str) -> Result<AlbumPlace, Refusal> {
     let a = names::new_album_name(name)?;
+    // ★V234 (A-168 の 4): iOS では OS の受け取りの置き場「Inbox」の名前を予約する（使われている名前と同じ扱い）
+    if super::library::hide_os_inbox() && super::library::is_os_inbox_album(&a) {
+        return Err(Refusal(code::NAME_TAKEN));
+    }
     let _guard = lock_lib();
     if !d.lib.is_dir() {
         return Err(Refusal(code::TARGET_MISSING));
@@ -242,6 +246,10 @@ pub fn create_album(d: &Dirs, name: &str) -> Result<AlbumPlace, Refusal> {
 /// ★アルバムの名前を変える（中の作品を指す表示順のキーと索引の行・オートセーブの印も直す）。自分自身の大小・NFC だけの変更は 2 手で
 pub fn rename_album(d: &Dirs, album: &str, new_name: &str) -> Result<AlbumPlace, Refusal> {
     let new_a = names::new_album_name(new_name)?;
+    // ★V234 (A-168 の 4): iOS では「Inbox」へ名前を変えない（OS の受け取りの置き場と重なる）
+    if super::library::hide_os_inbox() && super::library::is_os_inbox_album(&new_a) {
+        return Err(Refusal(code::NAME_TAKEN));
+    }
     let _guard = lock_lib();
     let _ = evac::resume_all(d, &mut NoHooks);
     let (old_real, old_dir) = locate_album(d, album)?;

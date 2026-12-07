@@ -1040,6 +1040,31 @@ body {
 .mb-kb .mb-save-lead {
   display: none;
 }
+/* ★V242 (B-7): キーボードで頁そのものが低くなり（Android）、残った高さが 300 未満のとき（スマホの横）: 名前の欄と 2 つのボタンだけを 1 行に。
+   印（mb-kb-row）は ui/saveDialog.ts が、頁が低くなったときだけ付ける（iOS では付かない） */
+.mb-dialog.mb-kb-row {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  width: auto;
+  max-width: calc(100% - 16px);
+  max-height: calc(100% - 8px);
+  padding: 8px;
+}
+.mb-kb-row > .mb-dialog-head,
+.mb-kb-row .mb-savebody > :not(.mb-name) {
+  display: none;
+}
+.mb-kb-row > .mb-savebody {
+  flex: 1;
+  min-width: 0;
+}
+.mb-kb-row > .mb-dialog-btns {
+  flex: none;
+}
+.mb-kb-row .mb-dlg-btn {
+  flex: none;
+}
 .mb-album {
   height: 44px;
   padding: 0 14px;

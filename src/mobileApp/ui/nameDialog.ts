@@ -7,7 +7,7 @@
 //  地を押したら［やめる］と同じ。
 import { mt } from "../i18n";
 import { h, txt } from "./dom";
-import { openDialog } from "./dialogs";
+import { fitAboveKeyboard, openDialog } from "./dialogs";
 
 export interface NameAsk {
   /** 題（「名前を変える」） */
@@ -45,20 +45,11 @@ export function nameRefocus(elapsedMs: number, movedInsideBox: boolean, inputCon
   return elapsedMs <= NAME_REFOCUS_MS && !movedInsideBox && inputConnected && focusOnNothing;
 }
 
-/** ソフトウェアキーボードが出たら、島をキーボードの上に残った所の真ん中へ（欄のある島で使う）。返り値は片付け */
+/** ソフトウェアキーボードが出たら、島をキーボードの上に残った所の真ん中へ（欄のある島で使う）。返り値は片付け。
+ *  ★V241c: 測り方は ui/dialogs.ts の fitAboveKeyboard（iPhone の横では innerHeight もキーボードで縮むので、前の
+ *  「innerHeight − 見えている高さ」では島がキーボードの下に残った） */
 export function keepAboveKeyboard(inside: HTMLElement): () => void {
-  const vv = window.visualViewport;
-  const onVv = () => {
-    const scrim = inside.closest(".mb-scrim") as HTMLElement | null;
-    const dlg = inside.closest(".mb-dialog") as HTMLElement | null;
-    if (!scrim || !vv || !dlg) return;
-    const kb = Math.max(0, window.innerHeight - vv.height);
-    scrim.style.paddingBottom = kb > 80 ? `${kb}px` : "";
-    dlg.classList.toggle("mb-kb", kb > 80);
-    window.scrollTo(0, 0);
-  };
-  vv?.addEventListener("resize", onVv);
-  return () => vv?.removeEventListener("resize", onVv);
+  return fitAboveKeyboard(inside);
 }
 
 /** 名前を聞く。決めたら名前（前後の空白を落とした字）・やめたら null */

@@ -93,17 +93,34 @@ class MainActivity : TauriActivity() {
     return minOf(m.widthPixels, m.heightPixels) / m.density
   }
 
-  /** タブレットなら時計と電池の帯を隠す。ナビゲーションの帯には触らない（statusBars だけ） */
+  /** ★V242 (D-M3-5): 端末が横向きか（窓ではなく画面そのものの向き＝回したあとの縦と横の画素の数で決める） */
+  private fun deviceLandscape(): Boolean {
+    val m = DisplayMetrics()
+    @Suppress("DEPRECATION")
+    windowManager.defaultDisplay.getRealMetrics(m)
+    return m.widthPixels > m.heightPixels
+  }
+
+  /** タブレットなら時計と電池の帯を隠す。ナビゲーションの帯には触らない（statusBars だけ）。
+   *  ★V242 (D-M3-5): スマホ（一番短い辺が 600dp 未満）でも、横のときは隠す（端からのスワイプで一時的に出せる＝タブレットと同じ出し方）。
+   *  スマホの縦では今までどおり出す。タブレットは向きに関係なく隠す（今のまま） */
   private fun applyBars() {
     val c = WindowCompat.getInsetsController(window, window.decorView)
     c.isAppearanceLightStatusBars = false
     c.isAppearanceLightNavigationBars = false
-    if (deviceSmallestDp() >= TABLET_MIN_DP) {
+    if (deviceSmallestDp() >= TABLET_MIN_DP || deviceLandscape()) {
       c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
       c.hide(WindowInsetsCompat.Type.statusBars())
     } else {
       c.show(WindowInsetsCompat.Type.statusBars())
     }
+  }
+
+  // ★V242 (D-M3-5): 回したとき（Activity は作り直さない＝configChanges）にも当て直す。画面の向きが決まったあとにもう一度（OS が帯を出し直すことがある）
+  override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+    super.onConfigurationChanged(newConfig)
+    applyBars()
+    window.decorView.post { applyBars() }
   }
 
   // 回転・画面分割・裏から戻ったあとも同じ形に（OS が帯を出し直すことがある）
@@ -122,7 +139,7 @@ class MainActivity : TauriActivity() {
   // ・Rust（commands.rs の mobile_out_share・mobile_out_save・mobile_in_pick）が JNI でここの io* を主スレッドで呼ぶ。結果は
   //   window.__mbIoDone(req, 結果) で画面へ返す（共有は開けたら "shared"・保存は "saved"／"cancelled"／"failed"・選ぶは InItem の配列）。
   // ・選んだ・受け取ったファイルは cacheDir/memoanima-io/in/<名札>/data へストリームで写す（全部をメモリに読まない）。meta.json に表示名と大きさ。
-  //   受け取りは印 recv も置く（Rust の mobile_in_received が印を taken に変えたものだけを返す＝1 回の受け取りは 1 回だけ）。
+  //   受け取りは印 recv も置く（Rust の mobile_in_received が印を held に変えて返す＝同じ画面には 1 回だけ。取り込めなかった物は recv に戻る）。
   // ・写している途中で大きさの門番（作品 512MiB・画像と音 64MiB）を超えたら止めて消す。元のファイルには書かない・永続の許可は取らない。
   // ・受け取りで file:// と、このアプリ自身の FileProvider の URI を断る（記録に 1 行・名前と URI は書かない）。
   // ・HEIC（写真）は ImageDecoder で PNG にしてから渡す（WebView で読めない）。向きは ImageDecoder が写真アプリと同じにそろえる。

@@ -118,6 +118,13 @@
   --selBg: rgba(var(--blue-rgb), 0.3);
 }
 
+/* ★V241c: iPhone の横では WebKit が文の多い箱の字を勝手に大きくする（書き出しのシートの見出しが 13px → 約 20px）。
+   字の大きさは CSS の値のまま（iPad では前から効いていない＝見た目は変わらない） */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
 /* 数字（コマ番号・件数・速さ・倍率・色の値）は DotGothic16（UI §3-4） */
 .mb-num {
   font-family: var(--font-num);
