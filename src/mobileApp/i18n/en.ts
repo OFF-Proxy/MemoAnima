@@ -79,6 +79,7 @@ const en: MbDict = {
   "mb.ph.fit.btn": "Fit",
   "mb.ph.fit.title": "Fit to screen (now {zoom})",
   "mb.ph.group.pen.title": "Pen (hold and flick up for Brush)",
+  "mb.ph.group.eraser.title": "Eraser (hold and flick up to clear this frame)",
   "mb.ph.group.shape.title": "Shape (hold and flick to choose a kind)",
   "mb.ph.group.select.title": "Select (hold and flick for Transform or Warp)",
   "mb.ph.shape.rectFill.label": "Filled box",

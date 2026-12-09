@@ -238,6 +238,9 @@ export interface LowGeometry {
   topX: { back: number; layer: number; onion: number; play: number; count: number | null; film: number; filmW: number; add: number; save: number; more: number };
   /** 下のツールバーの部品の左端（tools はツールの並びの入れ物・toolsW がその幅） */
   bottomX: { undo: number; redo: number; tools: number; toolsW: number; color: number; size: number; hide: number };
+  /** ★V241k (D-M3-41・A-208): 下のツールバーの部品を下げる量（ツールバーの見えている高さ＝40＋下の安全域の真ん中に置く＝安全域の半分）。
+   *  絵の場所と下のツールバーの上端は変えない。下の安全域が 0 の端末は 0（今のまま） */
+  bottomShift: number;
   /** パネル（ツールバーを出しているとき・隠している間に自動で開いたとき） */
   panel: Rect;
   panelHidden: Rect;
@@ -345,7 +348,9 @@ export function lowGeometry(w: number, h: number, safe: Safe, opts: LowOptions =
     fitDxPanelHidden,
     zoom: { x: inset("left", zoomY, hudBottom), y: zoomY },
     map: { x: w - inset("right", mapY, hudBottom) - PHONE_MAP.w, y: mapY, w: PHONE_MAP.w, h: PHONE_MAP.h },
-    show: { x: hide, y: barTop + (L.barH - L.btnH) / 2, w: PH_BTN, h: L.btnH },
+    bottomShift: safe.bottom / 2,
+    // ★V241k (D-M3-41): ［ツールを表示］も、下のツールバーの部品と同じ高さ（見えている高さの真ん中）
+    show: { x: hide, y: barTop + (L.barH - L.btnH) / 2 + safe.bottom / 2, w: PH_BTN, h: L.btnH },
     popBottom: barTop - L.popGap,
     toastTop: L.barH + L.toastGap,
     toastTopHidden: L.toastGap,

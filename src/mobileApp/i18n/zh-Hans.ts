@@ -79,6 +79,7 @@ const zhHans: MbDict = {
   "mb.ph.fit.btn": "查看全部",
   "mb.ph.fit.title": "查看全部（现在 {zoom}）",
   "mb.ph.group.pen.title": "画笔（按住向上轻扫切换笔刷）",
+  "mb.ph.group.eraser.title": "橡皮擦（按住向上轻扫可清除这一帧的画）",
   "mb.ph.group.shape.title": "图形（按住轻扫选择种类）",
   "mb.ph.group.select.title": "选区（按住轻扫切换变换、歪曲）",
   "mb.ph.shape.rectFill.label": "方形・填充",

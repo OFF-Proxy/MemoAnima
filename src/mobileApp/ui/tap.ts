@@ -25,6 +25,9 @@ export interface HoldHandlers {
   swipe?(dx: number): void;
   /** ★V241d: 押したまま上へこの距離だけ動かしたら、長押しを待たずに hold を呼ぶ（そのあとは drag・drop） */
   flickUp?: number;
+  /** ★V241j (D-M3-34・A-200): ライブラリの作品の札だけが付ける。OS の画像のドラッグ（dragstart）を止める。運ぶ形の間に OS が接触を
+   *  取ったら（dragstart・touchcancel・裏に回る）、離した知らせを待たずに運ぶのをやめる（drop(…, true)＝移さない・落とし先の一覧と札を消す） */
+  osGuard?: boolean;
 }
 
 /** 押してすぐ動かすもの（色の四角・色相の縦棒） */
@@ -53,12 +56,50 @@ const realClock: TapClock = {
   cancelFrame: (h) => cancelAnimationFrame(h as number),
 };
 
+/** ★V241j (A-1): 確かめ画面の記録の道具だけが付ける見張り（press.ts の決め＝押す・長押し・運ぶ・送る・やめる）。製品は付けない（null のまま） */
+let observer: ((what: string, x: number, y: number) => void) | null = null;
+export function setTapObserver(fn: typeof observer): void {
+  observer = fn;
+}
+
 const HOLDS = new WeakMap<object, HoldHandlers>();
 const SCROLLS = new WeakMap<object, { box: ScrollBox; axis: Axis }>();
 const TRACKS = new WeakMap<object, TrackHandlers>();
 
 export function bindHold(el: Element, hh: HoldHandlers): void {
   HOLDS.set(el, hh);
+  if (hh.osGuard) guardOs(el);
+}
+
+/** ★V241j (D-M3-34): 運ぶ形の札（osGuard）の接触。OS が取ったら releaseGuarded で全部やめる */
+const GUARDED = new Set<{ tm: TapManager; id: number }>();
+const GUARDED_EL = new WeakSet<object>();
+let guardDocOn = false;
+
+/** ★V241j: OS が運ぶ形の接触を取った（離した知らせが来ない）: その接触を全部取り上げる＝drop(…, true) */
+export function releaseGuarded(): void {
+  for (const g of [...GUARDED]) g.tm.cancel(g.id);
+  GUARDED.clear();
+}
+
+function guardOs(el: Element): void {
+  if (GUARDED_EL.has(el) || typeof el.addEventListener !== "function") return;
+  GUARDED_EL.add(el);
+  // ① OS の画像のドラッグを始めさせない（札の画像は CSS でも引きずれない＝screens.css）。始まりかけたら運ぶのもやめる（④）
+  el.addEventListener("dragstart", (e) => {
+    e.preventDefault();
+    releaseGuarded();
+  });
+  // ④ OS が接触を取り消した（pointercancel が来ないことがある）
+  el.addEventListener("touchcancel", () => releaseGuarded(), { passive: true });
+  if (!guardDocOn && typeof document !== "undefined") {
+    guardDocOn = true;
+    // ④ 裏に回る（Android。iOS は裏に回ると OS が接触を取り消す＝touchcancel・pointercancel）
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") releaseGuarded();
+    });
+    window.addEventListener("pagehide", () => releaseGuarded());
+  }
 }
 
 /** ★V223 (F-1): この部品（コマ・行）の上で指を動かしたら、入れ物を画面の側で送る */
@@ -129,6 +170,8 @@ export class TapManager {
   }
 
   down(e: TapEvent & { target: EventTarget | null }): void {
+    // ★V241j (D-M3-34 の④): 運ぶ形の札の接触が、離した知らせの無いまま残っていたら（OS が黙って取った）、次の接触の前にやめる
+    if (GUARDED.size) releaseGuarded();
     const t = this.env.targetOf(e.target);
     const a = actOf(t);
     const hh = upFind(HOLDS, t);
@@ -143,10 +186,15 @@ export class TapManager {
     else if (press.wantsHold()) {
       d.timer = this.clock.setTimer(() => {
         d.timer = null;
-        if (this.downs.get(e.pointerId) === d && press.holdDue()) hh!.hold!(press.x0, press.y0);
+        if (this.downs.get(e.pointerId) === d && press.holdDue()) {
+          observer?.("held", press.x0, press.y0);
+          this.guard(e.pointerId, d);
+          hh!.hold!(press.x0, press.y0);
+        }
       }, HOLD_MS);
     }
     this.downs.set(e.pointerId, d);
+    observer?.(`down${hh ? "+hold" : ""}${scroll ? "+scroll" : ""}`, e.clientX, e.clientY);
   }
 
   move(e: TapEvent): void {
@@ -156,7 +204,9 @@ export class TapManager {
       d.track.move(e.clientX, e.clientY);
       return;
     }
+    const ph0 = d.press.phase;
     const r = d.press.move(e.clientX, e.clientY, this.timeOf(e));
+    if (observer && d.press.phase !== ph0) observer(`phase:${d.press.phase}`, e.clientX, e.clientY);
     if (d.press.phase !== "press" && d.press.phase !== "held" && d.timer !== null) {
       this.clock.clearTimer(d.timer);
       d.timer = null;
@@ -167,22 +217,34 @@ export class TapManager {
         this.clock.clearTimer(d.timer);
         d.timer = null;
       }
+      this.guard(e.pointerId, d);
       d.hh?.hold?.(d.press.x0, d.press.y0);
       d.hh?.drag?.(r.x, r.y);
     } else if (r.kind === "drag") d.hh?.drag?.(r.x, r.y);
     else if (r.kind === "swipe") d.hh?.swipe?.(r.dx);
   }
 
+  /** ★V241j: 運ぶ形になった札（osGuard）の接触を覚える（OS が取ったら releaseGuarded でやめる） */
+  private guard(id: number, d: Down): void {
+    if (d.hh?.osGuard) GUARDED.add({ tm: this, id });
+  }
+
+  private unguard(id: number): void {
+    for (const g of GUARDED) if (g.tm === this && g.id === id) GUARDED.delete(g);
+  }
+
   up(e: TapEvent): void {
     const d = this.downs.get(e.pointerId);
     if (!d) return;
     this.downs.delete(e.pointerId);
+    this.unguard(e.pointerId);
     if (d.timer !== null) this.clock.clearTimer(d.timer);
     if (d.track) {
       d.track.end(false);
       return;
     }
     const r = d.press.up(this.timeOf(e));
+    observer?.(`up:${r.kind}`, e.clientX, e.clientY);
     if (r.kind === "drop") {
       d.hh?.drop?.(e.clientX, e.clientY, false);
       return;
@@ -206,6 +268,8 @@ export class TapManager {
     const d = this.downs.get(pointerId);
     if (!d) return;
     this.downs.delete(pointerId);
+    this.unguard(pointerId);
+    observer?.(`cancel:${d.press.phase}`, d.press.x0, d.press.y0);
     if (d.timer !== null) this.clock.clearTimer(d.timer);
     if (d.track) d.track.end(true);
     else if (d.press.phase === "held") d.hh?.drop?.(d.press.x0, d.press.y0, true);

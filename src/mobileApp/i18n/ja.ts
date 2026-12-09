@@ -93,6 +93,7 @@ const ja = {
   "mb.ph.fit.btn": "全体を見る",
   "mb.ph.fit.title": "全体を見る（いまは {zoom}）",
   "mb.ph.group.pen.title": "ペン（押したまま上へはじくとブラシ）",
+  "mb.ph.group.eraser.title": "消しゴム（押したまま上へはじくとこのコマの絵を消す）",
   "mb.ph.group.shape.title": "図形（押したままはじいて種類を選ぶ）",
   "mb.ph.group.select.title": "範囲選択（押したままはじくと変形・歪み）",
   "mb.ph.shape.rectFill.label": "四角・塗り",

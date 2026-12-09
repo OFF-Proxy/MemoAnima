@@ -1154,6 +1154,15 @@
 .mb-lib-card.mb-held {
   opacity: 0.5;
 }
+/* ★V241j (D-M3-34・A-200): 作品が多くて送れる一覧で、長押しして運ぶと、iOS が一覧を送り始めて（pointercancel か、知らせが無いまま）運べず、
+   札の画像のドラッグ（OS の持ち上げた絵）も始めていた。① 札の画像は引きずれない ② 運んでいる間（根の mb-dragging）だけ一覧を送れない形にする。
+   ふだんの送り（長押しの前に指が動いた）は今までどおり OS の送り。根は .mb-app.mb-lib の 1 つの要素 */
+.mb-lib-card img {
+  -webkit-user-drag: none;
+}
+.mb-lib.mb-dragging .mb-lib-grid {
+  overflow-y: hidden;
+}
 .mb-lib-pic {
   position: relative;
   display: block;

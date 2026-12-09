@@ -1,7 +1,7 @@
 // V241d (M-3・要件 docs/REQ_mobile_m3_phone.md v0.6 §4-1・D-M3-17): スマホのツールの並び（8 つ）と、はじいて選ぶ扇の**決まり**。
 //
 // ★画面を持たない（DOM を読まない）。scripts/v241d_smoke.ts [T] が同じ関数を通す。
-// ★並び（左から）: ペン▾・消しゴム・塗り・図形▾・文字・範囲選択▾・スポイト・移動。
+// ★並び（左から）: ペン▾・消しゴム▾・塗り・図形▾・文字・範囲選択▾・スポイト・移動。★V241k: 消しゴム▾＝消しゴム・このコマの絵を消す（手続き）
 //  まとめ方: ペン▾＝ペン・ブラシ／図形▾＝直線・四角・丸・四角（塗り）・丸（塗り）／範囲選択▾＝範囲選択・変形・歪み。
 //  ボタンの絵は、そのまとまりで最後に使ったもの。
 // ★タップ＝そのまとまりで最後に使ったものに持ち替える。選んでいるツールをもう一度タップ＝そのツールの設定（スポイトは何もしない）。
@@ -19,6 +19,8 @@ export interface PhMember {
   /** 名前のキー。pc＝PC の辞書（t）・mb＝モバイルの辞書（mt） */
   label: { pc: string } | { mb: string };
   shape?: { kind: PhShapeKind; fill: boolean };
+  /** ★V241k (D-M3-44・A-211): ツールでなく、すぐ動かす手続き（扇の［このコマの絵を消す］）。「いまのツール」「最後に使ったもの」にはならない */
+  action?: "clearFrame";
 }
 
 export interface PhGroup {
@@ -32,7 +34,12 @@ const one = (tool: Tool, icon: MobileIconId, pc: string): PhMember => ({ id: too
 
 export const PH_GROUPS: readonly PhGroup[] = [
   { key: "pen", aria: "mb.ph.group.pen.title", members: [one("pen", "pen", "ed.tool.pen.label"), one("brush", "brush", "ed.tool.brush.label")] },
-  { key: "eraser", members: [one("eraser", "eraser", "ed.tool.eraser.label")] },
+  // ★V241k (D-M3-44・A-211): 消しゴムを押したまま上へはじくと［消しゴム］と［このコマの絵を消す］（「その他」と同じ手続き・ツールは消しゴムのまま）
+  {
+    key: "eraser",
+    aria: "mb.ph.group.eraser.title",
+    members: [one("eraser", "eraser", "ed.tool.eraser.label"), { id: "eraser-clear", tool: "eraser", icon: "clear", label: { mb: "mb.more.clearFrame.btn" }, action: "clearFrame" }],
+  },
   { key: "fill", members: [one("fill", "fill", "ed.tool.fill.label")] },
   {
     key: "shape",
@@ -57,7 +64,7 @@ export function phCurrent(tool: Tool, shapeKind: string, shapeFill: boolean): { 
     const ms = PH_GROUPS[g].members;
     for (let m = 0; m < ms.length; m++) {
       const x = ms[m];
-      if (x.tool !== tool) continue;
+      if (x.tool !== tool || x.action) continue; // ★V241k: 手続きの種類は「いまのツール」にならない
       if (!x.shape) return { group: g, member: m };
       // 直線は塗りが無い（塗りのスイッチがオンでも直線は直線）
       if (x.shape.kind === shapeKind && (shapeKind === "line" || x.shape.fill === shapeFill)) return { group: g, member: m };

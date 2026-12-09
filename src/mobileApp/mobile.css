@@ -48,6 +48,7 @@
   --blue: #1fa2ff;
   --red: #ff4b4b;
   --orange: #f07a1a;
+  --playhead: #e0218a; /* ★V241k (D-M3-39): 音声のシートの再生している所（PC の --playhead と同じ） */
   --orange-l: #fff0e2;
   --tangerine: #ff9f1c;
   --warn-bg: #ffecec;
@@ -97,6 +98,7 @@
   --blue: #4db8ff;
   --red: #ff6b6b;
   --orange: #ff9f4a;
+  --playhead: #ff5fb0;
   --orange-l: #4a382c;
   --tangerine: #ffb35c;
   --warn-bg: #3d2626;

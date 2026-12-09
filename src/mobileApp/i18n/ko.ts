@@ -79,6 +79,7 @@ const ko: MbDict = {
   "mb.ph.fit.btn": "전체 보기",
   "mb.ph.fit.title": "전체 보기 (지금 {zoom})",
   "mb.ph.group.pen.title": "펜 (누른 채 위로 튕기면 브러시)",
+  "mb.ph.group.eraser.title": "지우개 (누른 채 위로 튕기면 이 컷의 그림 지우기)",
   "mb.ph.group.shape.title": "도형 (누른 채 튕겨서 종류 선택)",
   "mb.ph.group.select.title": "선택 (누른 채 튕기면 변형·왜곡)",
   "mb.ph.shape.rectFill.label": "사각·채우기",

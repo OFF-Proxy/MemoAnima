@@ -77,7 +77,7 @@ export function sampleSource(n: number, fps: number): FrameSource {
     },
   } as FrameSource;
 }
-function sampleAudio(sec: number) {
+export function sampleAudio(sec: number) {
   const sr = 48000;
   const n = Math.round(sec * sr);
   const pcm = new Int16Array(n * 2);

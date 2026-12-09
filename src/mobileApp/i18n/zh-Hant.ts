@@ -79,6 +79,7 @@ const zhHant: MbDict = {
   "mb.ph.fit.btn": "檢視全部",
   "mb.ph.fit.title": "檢視全部（現在 {zoom}）",
   "mb.ph.group.pen.title": "畫筆（按住向上輕掃切換筆刷）",
+  "mb.ph.group.eraser.title": "橡皮擦（按住向上輕掃可清除這一格的畫）",
   "mb.ph.group.shape.title": "圖形（按住輕掃選擇種類）",
   "mb.ph.group.select.title": "範圍選取（按住輕掃切換變形、扭曲）",
   "mb.ph.shape.rectFill.label": "方形・填滿",

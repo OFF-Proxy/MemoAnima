@@ -79,6 +79,7 @@ const es: MbDict = {
   "mb.ph.fit.btn": "Ver todo",
   "mb.ph.fit.title": "Ver todo (ahora {zoom})",
   "mb.ph.group.pen.title": "Pluma (mantén y desliza hacia arriba para Pincel)",
+  "mb.ph.group.eraser.title": "Borrador (mantén y desliza hacia arriba para borrar este cuadro)",
   "mb.ph.group.shape.title": "Forma (mantén y desliza para elegir el tipo)",
   "mb.ph.group.select.title": "Selección (mantén y desliza para Transformar o Deformar)",
   "mb.ph.shape.rectFill.label": "Caja rellena",

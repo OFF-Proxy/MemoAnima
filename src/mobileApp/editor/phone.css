@@ -289,6 +289,24 @@
   background: transparent;
   border-color: transparent;
 }
+/* ★V241k (D-M3-42・A-209): 太さのボタンは、ほかのボタン（保存ほか）と同じ見た目の箱の中に、今の太さの点と数（ペンの太さ）を出す。
+   色のボタン（丸）と並んでも、黒・白・透明のどれでも見分けられる */
+.mb-phone-shape .mb-phbottom .mb-phsize::after {
+  border-color: var(--line);
+  background: var(--panel);
+}
+.mb-phone-shape .mb-phsize .mb-phdotbox {
+  width: 32px;
+  height: 32px;
+  flex-direction: column;
+  gap: 1px;
+}
+.mb-phone-shape .mb-phsize .mb-size-num {
+  display: block;
+  font-size: 10px;
+  line-height: 10px;
+  color: var(--ink);
+}
 /* 2 段目: よく使う色の並び（横に送れる）と［色をもっと出す］ */
 .mb-phfavs {
   flex: 1 1 auto;
@@ -650,4 +668,24 @@
   .mb-phone-shape .mb-phbottom {
     transition: none;
   }
+}
+
+/* ★V241k (D-M3-43・A-210): 範囲を浮かせている間と四隅の途中の［やめる］［確定］（絵の場所の下の端の真ん中・位置は JS が書く） */
+.mb-phone-shape .mb-phdecide {
+  display: flex;
+  position: absolute;
+  gap: 8px;
+}
+.mb-phone-shape .mb-phdecide[hidden] {
+  display: none;
+}
+.mb-phone-shape .mb-phdecide > .mb-btn {
+  height: 44px;
+  padding: 0 14px;
+  background: var(--panel);
+  white-space: nowrap;
+}
+.mb-phone-shape .mb-phdecide > .mb-btn.mb-go {
+  background: var(--green);
+  color: var(--ink-on-accent);
 }

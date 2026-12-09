@@ -79,6 +79,7 @@ const ptBR: MbDict = {
   "mb.ph.fit.btn": "Ver tudo",
   "mb.ph.fit.title": "Ver tudo (agora {zoom})",
   "mb.ph.group.pen.title": "Caneta (segure e deslize para cima para Pincel)",
+  "mb.ph.group.eraser.title": "Borracha (segure e deslize para cima para apagar este quadro)",
   "mb.ph.group.shape.title": "Forma (segure e deslize para escolher o tipo)",
   "mb.ph.group.select.title": "Seleção (segure e deslize para Transformar ou Distorcer)",
   "mb.ph.shape.rectFill.label": "Caixa preenchida",

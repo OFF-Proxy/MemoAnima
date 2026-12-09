@@ -77,7 +77,10 @@ export interface LibraryDeps {
 
 type Pop = "move" | "more" | "sort" | "albums" | "work" | "album" | null;
 type WorkRef = { album: string; name: string };
-const keyOf = (w: WorkRef) => `${w.album}\u0000${w.name}`;
+// ★V241k (D-M3-37・A-204): 札の印と控えの鍵。CSS.escape で失われる字（NUL）を含めない・名前どうしで重ならない形（JSON の配列）。
+//  前は「アルバム名＋NUL＋作品名」で、dragStart・dragEnd が CSS.escape で札を探すと NUL が U+FFFD に替わって当たらなかった
+//  （持ち上げた札が薄くならず、長押しして離したときのメニューが札の近くに出なかった）。どこにも保存しない（メモリの控えと画面の印だけ）
+const keyOf = (w: WorkRef) => JSON.stringify([w.album, w.name]);
 
 let deps: LibraryDeps;
 let listing: LibraryListing = { albums: [], works: [] };
@@ -962,7 +965,10 @@ function renderShelf(): void {
   }
   const grid = E.grid;
   const top = grid.scrollTop;
-  if (list.length === 0) {
+  if (dragging) {
+    // ★V241j (D-M3-34): 運んでいる間は札を作り直さない（落とし先の一覧を開く openPop が呼ぶ）。押している札が DOM から外れると、
+    //  離した知らせ（touchend・pointerup）が届かないことがあり、落とし先の一覧と札が残っていた（iPhone の横で確かめた）
+  } else if (list.length === 0) {
     // ★V241g (D-M3-32): 検索の字があって当たりが 0 のときは「見つかりませんでした」（作品があるのに無いと読めないように）。iPad も同じ文
     grid.replaceChildren(search.trim() ? h("div", "mb-lib-emptybox", txt("mb-lib-emptytitle", mt("mb.lib.search.none.title"))) : h("div", "mb-lib-emptybox", txt("mb-lib-emptytitle", mt("mb.lib.empty.title")), (counts.size > 1 ? txt("mb-lib-emptymsg", mt("mb.lib.empty.msg")) : null)));
   } else {
@@ -982,6 +988,8 @@ function renderShelf(): void {
           hold: (x, y) => dragStart(ref, x, y),
           drag: (x, y) => dragMove(x, y),
           drop: (x, y, cancelled) => dragEnd(x, y, cancelled),
+          // ★V241j (D-M3-34): OS の画像のドラッグを止める・OS が接触を取ったら運ぶのをやめる（ui/tap.ts）
+          osGuard: true,
         });
         return card;
       })
@@ -1225,7 +1233,10 @@ function openPop(which: Exclude<Pop, null>, anchorEl?: HTMLElement): void {
   if (E.popScrim) E.popScrim.hidden = !(phoneL() && !dragging && (which === "more" || which === "album" || which === "sort" || (which === "move" && !anchorEl)));
   renderOps();
   renderShelf();
-  positionPop(which, anchorEl);
+  // ★V241k (D-M3-37・A-204): 札を作り直したので、渡された札が DOM から外れていれば、同じ印の新しい札を的にする（外れた札は 0,0 で測れて、
+  //  長押しして離したときのメニューが画面の上に出ていた）
+  const key = anchorEl && !anchorEl.isConnected ? anchorEl.dataset.key : undefined;
+  positionPop(which, (key ? root?.querySelector<HTMLElement>(`.mb-lib-card[data-key="${CSS.escape(key)}"]`) : null) ?? anchorEl);
   if (ovApplies()) ovEvent("sync");
   if (which === "albums") {
     const on = el.querySelector<HTMLElement>(".mb-lib-album.mb-on");
@@ -1719,7 +1730,7 @@ async function renameAlbum(): Promise<void> {
     const placed = await deps.port.renameAlbum(a, name);
     sel = { album: placed.album, work: keep && keep.album === a ? { album: placed.album, name: keep.name } : keep };
     // 名前が変わったアルバムのサムネの控えは、鍵が変わるので捨てる
-    for (const k of [...thumbs.keys()]) if (k.startsWith(`${a}\u0000`)) {
+    for (const k of [...thumbs.keys()]) if (k.startsWith(`${JSON.stringify([a]).slice(0, -1)},`)) {
       const u = thumbs.get(k);
       if (u) URL.revokeObjectURL(u);
       thumbs.delete(k);

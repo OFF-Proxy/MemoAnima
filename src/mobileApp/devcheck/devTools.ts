@@ -10,6 +10,7 @@ import { currentScreen, libraryDebug, libraryDev } from "../library/libraryScree
 import { setScreenOverride } from "../view/screen";
 import { hitLines, measureHits } from "./hitSize";
 import { keepLive } from "../ui/modalInert";
+import { setTapObserver } from "../ui/tap";
 
 /** ★V227 (X-1): 開発用の札は、箱が出ている間も押せるまま（箱の写しと当たりを数えるため） */
 function devAppend(el: HTMLElement): void {
@@ -50,7 +51,7 @@ export function attachLibraryDev(d: DevToolsDeps): void {
   const box = document.createElement("div");
   box.id = "v225-libdev";
   // ★V241e: スマホの縦では、上は時計と電池の帯（押せない）なので下に置く。横と iPad は今までどおり上
-  const placeBox = () => box.setAttribute("style", `position:fixed;left:60px;${window.innerWidth < 600 && window.innerHeight > window.innerWidth ? "bottom:calc(env(safe-area-inset-bottom, 0px) + 2px)" : "top:0"};display:flex;gap:2px;z-index:60;opacity:.5`);
+  const placeBox = () => box.setAttribute("style", `position:fixed;left:60px;${window.innerWidth < 600 && window.innerHeight > window.innerWidth ? "bottom:calc(env(safe-area-inset-bottom, 0px) + 2px)" : "top:0"};right:0;display:flex;flex-wrap:wrap;gap:2px;z-index:60;opacity:.5`);
   placeBox();
   const g = window as unknown as { __mbLibDevPlace?: () => void };
   if (g.__mbLibDevPlace) window.removeEventListener("resize", g.__mbLibDevPlace);
@@ -80,6 +81,14 @@ export function attachLibraryDev(d: DevToolsDeps): void {
   add("drag", () => void devDrag(d, "hold"));
   add("dragmv", () => void devDrag(d, "move"));
   add("dragout", () => void devDrag(d, "out"));
+  // ★V241j (A-1): 出来事の列を記録する（本物の指＝XCUITest の長押しと運ぶ）。押すたびに入／切。記録は種類・時刻・座標だけ（名前は書かない）
+  add("evrec", () => devEvRec(d));
+  // ★V241j (A-2 の試し): 直し①〜③を印のビルドで入／切して試す（製品の直しを選ぶため・押すたびに入／切）
+  add("fx1", () => devFx(d, 1));
+  add("fx2", () => devFx(d, 2));
+  add("fx3", () => devFx(d, 3));
+  add("fx4", () => devFx(d, 4));
+  add("fx5", () => devFx(d, 5));
   devAppend(box);
 }
 
@@ -134,6 +143,193 @@ async function devDrag(d: DevToolsDeps, mode: "hold" | "move" | "out"): Promise<
     fire("pointerup", tx, ty);
   }
   doneTag("v241g-drag-done", mode);
+}
+
+/** ★V241j (A-2 の試し): ① 札で dragstart を止める・札の画像を引きずれない ② 運ぶ間は受け身でない touchmove で止める ③ 札を touch-action: none */
+const fxOn: Record<number, (() => void) | null> = { 1: null, 2: null, 3: null, 4: null, 5: null };
+function devFx(d: DevToolsDeps, n: 1 | 2 | 3 | 4 | 5): void {
+  const cur = fxOn[n];
+  if (cur) {
+    cur();
+    fxOn[n] = null;
+    d.log(`[V241j fx] ${n} off`);
+    doneTag("v241j-fx", Object.entries(fxOn).filter(([, v]) => v).map(([k]) => k).join("") || "-");
+    return;
+  }
+  const css = (text: string) => {
+    const st = document.createElement("style");
+    st.textContent = text;
+    document.head.append(st);
+    return () => st.remove();
+  };
+  if (n === 1) {
+    const off = css(".mb-lib-card, .mb-lib-card img { -webkit-user-drag: none !important; }");
+    const ds = (e: Event) => {
+      if (e.target instanceof Element && e.target.closest(".mb-lib-card")) e.preventDefault();
+    };
+    document.addEventListener("dragstart", ds, true);
+    fxOn[1] = () => {
+      off();
+      document.removeEventListener("dragstart", ds, true);
+    };
+  } else if (n === 2) {
+    const tm = (e: TouchEvent) => {
+      if (document.querySelector(".mb-dragging") && e.cancelable) e.preventDefault();
+    };
+    document.addEventListener("touchmove", tm, { capture: true, passive: false });
+    fxOn[2] = () => document.removeEventListener("touchmove", tm, { capture: true });
+  } else if (n === 3) {
+    fxOn[3] = css(".mb-lib .mb-lib-card { touch-action: none !important; }");
+  } else if (n === 5) {
+    // 試し: 札を押してから 300ms で JS を 500ms 止める（長押しの時計が遅れた形＝知らせが消える形を起こす）
+    const pd = (e: Event) => {
+      if (!(e.target instanceof Element && e.target.closest(".mb-lib-card"))) return;
+      setTimeout(() => {
+        const t = performance.now();
+        while (performance.now() - t < 500) {
+          /* 止める */
+        }
+      }, 300);
+    };
+    document.addEventListener("pointerdown", pd, true);
+    fxOn[5] = () => document.removeEventListener("pointerdown", pd, true);
+  } else {
+    // ④の試し（指示書の①〜④の外）: 運んでいる間（.mb-dragging）は一覧を送れない形にする
+    const off = css(".mb-lib.mb-dragging .mb-lib-grid { overflow-y: hidden !important; }");
+    fxOn[4] = off;
+  }
+  d.log(`[V241j fx] ${n} on`);
+  doneTag("v241j-fx", Object.entries(fxOn).filter(([, v]) => v).map(([k]) => k).join("") || "-");
+}
+
+/** ★V241j (A-1): 出来事の列の記録。pointer・touch・dragstart・contextmenu・一覧の scroll と、tap.ts の決め（setTapObserver）を時刻つきでためて、
+ *  指が全部離れて 1.5 秒たったら [V241j ev] の行で記録へ出す（同じ種類の続く move は 1 つにまとめて回数を付ける）。
+ *  touchmove は受け身の受け手（何も止めない＝記録が振る舞いを変えない） */
+let evRec: { off: () => void } | null = null;
+function devEvRec(d: DevToolsDeps): void {
+  if (evRec) {
+    evRec.off();
+    evRec = null;
+    d.log("[V241j ev] rec off");
+    return;
+  }
+  let buf: { t: number; s: string; n: number }[] = [];
+  let t0 = 0;
+  let flushT: ReturnType<typeof setTimeout> | null = null;
+  let fingers = 0;
+  const flush = () => {
+    flushT = null;
+    if (!buf.length) return;
+    const parts = buf.map((b) => `${b.t}:${b.s}${b.n > 1 ? `x${b.n}` : ""}`);
+    buf = [];
+    let line = "";
+    for (const p of parts) {
+      if (line.length + p.length > 160) {
+        d.log(`[V241j ev] ${line}`);
+        line = "";
+      }
+      line += (line ? " " : "") + p;
+    }
+    if (line) d.log(`[V241j ev] ${line}`);
+    d.log(`[V241j ev] end dragging=${document.querySelector(".mb-dragging") ? 1 : 0} ghost=${document.querySelector(".mb-lib-ghost") ? 1 : 0} pop=${document.querySelector(".mb-lib-pop:not([hidden])") ? 1 : 0}`);
+    doneTag("v241j-ev-done", "1");
+  };
+  const push = (s: string, merge: boolean) => {
+    const now = performance.now();
+    if (!buf.length) t0 = now;
+    const t = Math.round(now - t0);
+    const last = buf[buf.length - 1];
+    if (merge && last && last.s.split("@")[0] === s.split("@")[0]) {
+      last.n++;
+      last.s = s; // 最後の座標
+    } else buf.push({ t, s, n: 1 });
+    if (flushT) clearTimeout(flushT);
+    flushT = setTimeout(flush, fingers > 0 ? 4000 : 1500);
+  };
+  const xy = (x: number, y: number) => `@${Math.round(x)},${Math.round(y)}`;
+  const kindOf = (e: Event) => {
+    const el = e.target instanceof Element ? e.target : null;
+    return el?.closest(".mb-lib-card") ? (el.tagName === "IMG" ? "img" : "card") : el?.closest(".mb-lib-album") ? "album" : el ? el.tagName.toLowerCase() : "-";
+  };
+  // 押した的が DOM から外れたか（外れた要素に届く出来事は document まで来ない）を 100ms ごとに見る
+  let watchEl: Element | null = null;
+  let watchT: ReturnType<typeof setInterval> | null = null;
+  const watch = (el: Element | null) => {
+    if (watchT) clearInterval(watchT);
+    watchEl = el;
+    if (!el) return;
+    let was = el.isConnected;
+    watchT = setInterval(() => {
+      if (!watchEl) return;
+      const now = watchEl.isConnected;
+      if (now !== was) {
+        let top: Element = watchEl;
+        while (top.parentElement) top = top.parentElement;
+        const card = watchEl.closest(".mb-lib-card");
+        push(`target.${now ? "attached" : "detached"} top=${top.tagName.toLowerCase()}.${(top.className || "").toString().split(" ").slice(0, 2).join(".")} card=${card ? (card.isConnected ? "in" : "out") : "-"} grid=${document.querySelector(".mb-lib-grid")?.isConnected ? 1 : 0} heldInDom=${document.querySelector(".mb-lib-card.mb-held") ? 1 : 0}`, false);
+      }
+      was = now;
+    }, 100);
+    setTimeout(() => watchT && clearInterval(watchT), 8000);
+  };
+  const onP = (e: PointerEvent) => {
+    if (e.type === "pointerdown") watch(e.target instanceof Element ? e.target : null);
+    const nm = e.type.replace("pointer", "p");
+    push(`${nm}[${kindOf(e)}]${xy(e.clientX, e.clientY)}`, e.type === "pointermove");
+  };
+  const onT = (e: TouchEvent) => {
+    if (e.type === "touchstart") fingers = e.touches.length;
+    if (e.type === "touchend" || e.type === "touchcancel") fingers = e.touches.length;
+    const c = e.changedTouches[0];
+    const nm = e.type.replace("touch", "t");
+    push(`${nm}[${kindOf(e)}]${c ? xy(c.clientX, c.clientY) : ""}${e.cancelable ? "" : "!c"}`, e.type === "touchmove");
+    if (fingers === 0 && flushT) {
+      clearTimeout(flushT);
+      flushT = setTimeout(flush, 1500);
+    }
+  };
+  const onO = (e: Event) => {
+    const m = e as MouseEvent;
+    push(`${e.type}[${kindOf(e)}]${typeof m.clientX === "number" ? xy(m.clientX, m.clientY) : ""}`, false);
+  };
+  const onS = (e: Event) => {
+    const el = e.target as HTMLElement;
+    if (!(el instanceof HTMLElement)) return;
+    const nm = el.classList.contains("mb-lib-grid") ? "grid" : el.classList.contains("mb-lib-albumrows") ? "rows" : el.className.split(" ")[0] || el.tagName.toLowerCase();
+    push(`scroll[${nm}]=${Math.round(el.scrollTop)}`, true);
+  };
+  const types: [string, EventListener][] = [
+    ...["pointerdown", "pointermove", "pointerup", "pointercancel"].map((t) => [t, onP as EventListener] as [string, EventListener]),
+    ...["touchstart", "touchmove", "touchend", "touchcancel"].map((t) => [t, onT as EventListener] as [string, EventListener]),
+    ...["dragstart", "dragend", "contextmenu", "selectstart", "lostpointercapture", "gotpointercapture", "pointerleave", "click", "gesturestart", "mousedown", "mouseup"].map((t) => [t, onO] as [string, EventListener]),
+    ["scroll", onS],
+  ];
+  for (const [t, fn] of types) document.addEventListener(t, fn, { capture: true, passive: true });
+  const onW = (e: Event) => push(`win.${e.type}`, false);
+  for (const t of ["pointerup", "pointercancel", "touchend", "touchcancel", "blur", "pagehide"]) window.addEventListener(t, onW, { capture: true, passive: true });
+  const onV = () => push(`vis=${document.visibilityState}`, false);
+  document.addEventListener("visibilitychange", onV);
+  setTapObserver((what, x, y) => {
+    push(`*${what}${xy(x, y)}`, false);
+    if (what === "held")
+      setTimeout(() => {
+        const g = document.querySelector(".mb-lib-grid");
+        push(`heldCards=${document.querySelectorAll(".mb-lib-card.mb-held").length} inGrid=${g?.querySelectorAll(".mb-lib-card.mb-held").length ?? -1} grids=${document.querySelectorAll(".mb-lib-grid").length} dragging=${document.querySelector(".mb-dragging") ? 1 : 0}`, false);
+      }, 0);
+  });
+  evRec = {
+    off: () => {
+      for (const [t, fn] of types) document.removeEventListener(t, fn, { capture: true });
+      for (const t of ["pointerup", "pointercancel", "touchend", "touchcancel", "blur", "pagehide"]) window.removeEventListener(t, onW, { capture: true });
+      document.removeEventListener("visibilitychange", onV);
+      setTapObserver(null);
+      if (flushT) clearTimeout(flushT);
+      flush();
+    },
+  };
+  const c0 = document.querySelector(".mb-lib-card");
+  const g0 = document.querySelector(".mb-lib-grid");
+  d.log(`[V241j ev] rec on card.ta=${c0 ? getComputedStyle(c0).touchAction : "-"} img.drag=${c0?.querySelector("img") ? getComputedStyle(c0.querySelector("img")!).getPropertyValue("-webkit-user-drag") : "-"} grid.ta=${g0 ? getComputedStyle(g0).touchAction : "-"} root=${document.querySelector(".mb-lib")?.className ?? "-"}`);
 }
 
 /** ★V226 (H-1): 今の画面の押せるものの当たりを数えて記録へ（種類と大きさだけ・名前は書かない）。外（CDP）からも呼べるように口を置く */
@@ -562,6 +758,180 @@ function devRepaintMeter(sc: WorkScreen): void {
         ed.runCoreCommand(`tool.${tool0}`);
         deps.log(`[V241f dev] titles done n=${n} cut=${cut}`);
       })();
+    });
+  }
+  // ★V241k (A-3): めくるの動きを測る姿（全体・×8 で絵の左上寄りを真ん中に・全体の半分でずらす）と、コマを替えて絵の枠の矩形を 1 こまずつ控える［pg］
+  {
+    const ed = sc.editor as unknown as { mbView: { scale: number; x: number; y: number; rotationDeg: number } | null; mbApplyView: (a: boolean) => void; mbArea: () => { x: number; y: number; w: number; h: number; pad: number } | null; mbDpr: () => number; mbEl: { pic?: HTMLElement }; runCoreCommand: (c: string) => void; frameIndex: number; project: { frames: unknown[] }; mbStopTween: () => void };
+    const add3 = (lab: string, act: () => void) => {
+      const b = document.createElement("button");
+      b.textContent = lab;
+      b.ariaLabel = `v241k-${lab}`;
+      b.setAttribute("style", "font:9px monospace;padding:2px;margin:0");
+      b.addEventListener("click", act);
+      zb.append(b);
+    };
+    const put = (which: "fit" | "z8" | "half") => {
+      void import("../view/phoneView").then((PV) => {
+        const a = ed.mbArea();
+        if (!a || !ed.mbView) return;
+        const dpr = ed.mbDpr();
+        ed.mbStopTween();
+        const c = { x: a.x + a.w / 2, y: a.y + a.h / 2 };
+        ed.mbView =
+          which === "fit"
+            ? PV.phoneFit(a, 0, dpr)
+            : which === "z8"
+              ? PV.phoneClamp(PV.viewWithCenterAt({ x: 60 - 160, y: 50 - 120 }, 8, 0, a), a, dpr)
+              : PV.phoneClamp(PV.viewFromCenter({ x: c.x + 30, y: c.y - 40 }, PV.phoneFitScale(a, 0) * PV.PHONE_ZOOM_MIN_FRAC, 0), a, dpr);
+        ed.mbApplyView(false);
+        deps.log(`[V241k dev] put ${which} ${sc.editor.mbDevKeyState()}`.slice(0, 400));
+      });
+    };
+    add3("kfit", () => put("fit"));
+    add3("k8", () => put("z8"));
+    add3("kh", () => put("half"));
+    add3("pg", () => {
+      const pic = ed.mbEl.pic;
+      if (!pic) return;
+      const dpr = window.devicePixelRatio;
+      const r0 = pic.getBoundingClientRect();
+      const rows: string[] = [];
+      let n = 0;
+      const tick = () => {
+        const r = pic.getBoundingClientRect();
+        const cy = (r.top + r.bottom) / 2 - (r0.top + r0.bottom) / 2;
+        rows.push(`${((r.top - r0.top) * dpr).toFixed(1)}/${((r.bottom - r0.bottom) * dpr).toFixed(1)}/${(cy * dpr).toFixed(2)}`);
+        if (++n < 16) requestAnimationFrame(tick);
+        else deps.log(`[V241k pg] dpr=${dpr} anim=${pic.classList.contains("mb-anim-page") ? 1 : 0} top/bottom/center ${rows.join(" ")}`.slice(0, 900));
+      };
+      ed.runCoreCommand(ed.frameIndex + 1 < ed.project.frames.length ? "frame.next" : "frame.prev");
+      requestAnimationFrame(tick);
+    });
+    // ★V241k (E-6): 口（navigator.audioSession）の有無・type・state と、共有の AudioContext の state・currentTime が進むか・作り直した回数
+    add3("aud", () => {
+      void Promise.all([import("../ios/audioSession"), import("../../editor/audio")]).then(([AS, AU]) => {
+        const ctx = AU.getAudioCtx();
+        const t0 = ctx.currentTime;
+        setTimeout(() => {
+          const ms = (navigator as { mediaSession?: { playbackState?: string; metadata?: { title?: string } | null } }).mediaSession;
+          deps.log(`[V241k aud] session=${AS.audioSessionState()} ctx=${ctx.state} t=${t0.toFixed(2)}→${ctx.currentTime.toFixed(2)} reset=${AS.audioResetLog.n}/${AS.audioResetLog.last} media=${ms ? `${ms.playbackState}/${ms.metadata?.title ?? "-"}` : "none"} vis=${document.visibilityState}`);
+        }, 500);
+      });
+    });
+    // ★V241k (部G・調べるだけ): ピクチャーインピクチャーの試し。pip1＝絵の canvas の captureStream を video に流す／pip2＝試しの絵を MP4（音つき）にして video で流す／
+    //  bg＝裏にいる間にタイマーと requestAnimationFrame が動くか（裏に回る前に押す・戻ったら記録）
+    const pipVideo = (): HTMLVideoElement => {
+      document.getElementById("v241k-pip")?.remove();
+      const v = document.createElement("video");
+      v.id = "v241k-pip";
+      v.muted = false;
+      v.playsInline = true;
+      v.controls = true;
+      v.setAttribute("style", "position:fixed;left:8px;bottom:120px;width:160px;height:120px;z-index:80;background:#000");
+      devAppend(v);
+      return v;
+    };
+    const tryPip = async (v: HTMLVideoElement, tag: string) => {
+      const wv = v as HTMLVideoElement & { webkitSupportsPresentationMode?: (m: string) => boolean; webkitSetPresentationMode?: (m: string) => void; webkitPresentationMode?: string };
+      const rows = [`enabled=${(document as { pictureInPictureEnabled?: boolean }).pictureInPictureEnabled ?? "-"}`, `webkitSupports=${wv.webkitSupportsPresentationMode?.("picture-in-picture") ?? "-"}`];
+      try {
+        await v.play();
+        rows.push("play=ok");
+      } catch (e) {
+        rows.push(`play=${(e as Error).name}`);
+      }
+      try {
+        await (v as HTMLVideoElement & { requestPictureInPicture?: () => Promise<unknown> }).requestPictureInPicture?.();
+        rows.push("requestPiP=ok");
+      } catch (e) {
+        rows.push(`requestPiP=${(e as Error).name}`);
+      }
+      try {
+        wv.webkitSetPresentationMode?.("picture-in-picture");
+        rows.push(`webkitSet=${wv.webkitPresentationMode ?? "-"}`);
+      } catch (e) {
+        rows.push(`webkitSet=${(e as Error).name}`);
+      }
+      setTimeout(() => deps.log(`[V241k pip] ${tag} ${rows.join(" ")} mode=${wv.webkitPresentationMode ?? "-"}`), 800);
+      v.addEventListener("enterpictureinpicture", () => deps.log(`[V241k pip] ${tag} enter`));
+      v.addEventListener("leavepictureinpicture", () => deps.log(`[V241k pip] ${tag} leave`));
+      v.addEventListener("webkitpresentationmodechanged", () => deps.log(`[V241k pip] ${tag} mode→${wv.webkitPresentationMode}`));
+    };
+    add3("pip1", () => {
+      const art = document.querySelector(".mb-art") as (HTMLCanvasElement & { captureStream?: (fps: number) => MediaStream }) | null;
+      const v = pipVideo();
+      try {
+        const st = art?.captureStream?.(12);
+        if (!st) return deps.log("[V241k pip] pip1 captureStream=none");
+        v.srcObject = st;
+        void tryPip(v, "pip1");
+      } catch (e) {
+        deps.log(`[V241k pip] pip1 captureStream=${(e as Error).name}`);
+      }
+    });
+    add3("pip2", () => {
+      void (async () => {
+        const [{ runMobileExport }, { sampleSource, sampleAudio }, { probeMp4Caps }] = await Promise.all([import("../../mobile/io/exportMobile"), import("./ioCheck"), import("../../mobile/io/mp4Encode")]);
+        const caps = await probeMp4Caps(undefined, { fresh: true });
+        let buf = new Uint8Array(1 << 20);
+        let len = 0;
+        const out = {
+          tag: "mem",
+          async write(pos: number, b: Uint8Array) {
+            if (pos + b.length > buf.length) {
+              const nb = new Uint8Array(Math.max(buf.length * 2, pos + b.length));
+              nb.set(buf.subarray(0, len));
+              buf = nb;
+            }
+            buf.set(b, pos);
+            len = Math.max(len, pos + b.length);
+          },
+          async finish() {
+            return len;
+          },
+          async abort() {},
+        };
+        const t0 = performance.now();
+        const frames = 48;
+        try {
+          await runMobileExport({ kind: "mp4", src: sampleSource(frames, 12), scale: 2, whiteBg: true, audio: caps.aac ? sampleAudio(frames / 12) : null, cancel: { cancelled: false } }, async () => out);
+        } catch (e) {
+          return deps.log(`[V241k pip] pip2 export=${(e as { code?: string }).code ?? (e as Error).message}`);
+        }
+        const ms = performance.now() - t0;
+        deps.log(`[V241k pip] pip2 mp4 ${len} B ${ms.toFixed(0)} ms aac=${caps.aac ? 1 : 0}（${frames} コマ×2・5,000 コマの見積り ${((ms / frames) * 5000 / 1000).toFixed(0)} 秒・${((len / frames) * 5000 / 1048576).toFixed(0)} MiB）`);
+        const v = pipVideo();
+        v.src = URL.createObjectURL(new Blob([buf.subarray(0, len)], { type: "video/mp4" }));
+        v.loop = true;
+        void tryPip(v, "pip2");
+      })();
+    });
+    add3("bg", () => {
+      let ticks = 0;
+      let raf = 0;
+      const iv = window.setInterval(() => ticks++, 100);
+      const loop = () => {
+        raf++;
+        requestAnimationFrame(loop);
+      };
+      requestAnimationFrame(loop);
+      let hidAt = 0;
+      let t0 = 0;
+      let r0 = 0;
+      const onVis = () => {
+        if (document.visibilityState === "hidden") {
+          hidAt = performance.now();
+          t0 = ticks;
+          r0 = raf;
+        } else if (hidAt) {
+          deps.log(`[V241k bg] hidden ${((performance.now() - hidAt) / 1000).toFixed(1)} s: timer ${ticks - t0}・raf ${raf - r0}（PiP=${document.getElementById("v241k-pip") ? 1 : 0}）`);
+          document.removeEventListener("visibilitychange", onVis);
+          clearInterval(iv);
+        }
+      };
+      document.addEventListener("visibilitychange", onVis);
+      deps.log("[V241k bg] armed");
     });
   }
   // ★V222 (■6): 部品の矩形を記録へ書く（UI テストが名前で探すと止まるので、記録から読む）と、描く画面が読む大きさを替える（区分の切り替え・案内）

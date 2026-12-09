@@ -18,7 +18,7 @@ import { EditorCore, PEN_SIZES, type CoreCallbacks, type Tool, type XformHitSize
 import { W, H, FPS_TABLE, type PenTexture } from "../../editor/model";
 import { compositeFrame, presentToCanvas } from "../../editor/render";
 import { selectionOutline, type SelOutline } from "../../editor/selOutline";
-import { frameHasAsleep } from "../../editor/sleep";
+import { frameHasAsleep, wakeFrame, sleepFrame } from "../../editor/sleep";
 import { downscaleArea } from "../../editor/downscale";
 import { TONE_TILES } from "../../editor/raster";
 import { FONTS } from "../../editor/fonts";
@@ -31,7 +31,7 @@ import { KeyboardHandler, MOBILE_COMMANDS, type KeyEventLike } from "../input/ke
 import { WheelGesture } from "../view/wheel";
 import { screenSize, setScreenOverride, realScreenWidth, safeInsets, cameraSide, type SafeInsets } from "../view/screen";
 import { installPencilTap, pencilTapDo, pencilTapAttached } from "../ios/pencilTap";
-import { playbackSession } from "../ios/audioSession";
+import { playbackSession, onAudioReset, nowPlaying } from "../ios/audioSession";
 import type { CommandId, Preset } from "../../keymap";
 import { primaryMod } from "../../platform";
 import { dialogOpen } from "../ui/dialogs";
@@ -246,6 +246,8 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
   private mbUndoBadgeTimer: ReturnType<typeof setTimeout> | null = null;
   private mbEatPointer = new Set<number>();
   private mbFrameDrag: { from: number; to: number } | null = null;
+  /** ★V241k (A-212): 共有の AudioContext を作り直す前に止める手の登録を外す口 */
+  private mbAudioReset: (() => void) | null = null;
   private mbOpts: MobileEditorOptions = { fingerDraw: null, penDevice: false, fourFingerTap: true };
   private mbSize: { proj: number; real: number } | null = null;
   private mbSavePrep: string | null = null;
@@ -374,6 +376,12 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     this.mbEatPointer.clear();
     this.mbStopTween();
     setGlobalRouteHook(null);
+    // ★V241k: 作り直す前に止める手を外す・眠ったコマの絵を描く順番を捨てる
+    this.mbAudioReset?.();
+    this.mbAudioReset = null;
+    this.mbWakeQ = [];
+    if (this.mbWakeLater != null) window.clearTimeout(this.mbWakeLater);
+    this.mbWakeLater = null;
     this.closeWorkStart();
     this.closeWorkSleep();
     this.closeWorkPending();
@@ -1038,7 +1046,9 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     E.phColorDot = h("span", "mb-color-dot");
     E.phColor = btn("mb-phb mb-phcolor", mt("mb.color.btn"), () => this.mbTogglePop("color"), E.phColorDot);
     E.phSizeDot = h("span", "mb-size-dot");
-    E.phSize = btn("mb-phb mb-phsize", mt("mb.size.head.label"), () => this.mbTogglePop("size"), h("span", "mb-phdotbox", E.phSizeDot));
+    // ★V241k (D-M3-42): 太さのボタンは点と数（ペンの太さ）
+    E.phSizeNum = txt("mb-size-num mb-num", "");
+    E.phSize = btn("mb-phb mb-phsize", mt("mb.size.head.label"), () => this.mbTogglePop("size"), h("span", "mb-phdotbox", E.phSizeDot, E.phSizeNum));
     E.phFavMore = btn("mb-phb mb-phfavmore", mt("mb.ph.color.more.btn"), () => this.mbTogglePop("color"), icon("add", 22));
     // ツールの並び（8 つ・横に送れる）。▾ のあるものは、押したまま上へ 8 以上か長押しで扇（決まりは phoneTools.ts・ui/press.ts）
     const toolsBox = this.mbBoxOf(E.phTools, "x");
@@ -1074,8 +1084,19 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     E.phFan = h("div", "mb-phfan");
     E.phFan.setAttribute("aria-hidden", "true");
     E.phShow = btn("mb-phshow mb-ui mb-round", mt("mb.tools.show.btn"), () => this.mbToggleTools(), icon("tools-show", 22));
-    for (const k of ["panel", "strip", "menu", "frameBar", "narrow", "list", "island", "phZoom", "phMap", "phPop", "phFan", "phShow", "phChip"]) E[k].hidden = true;
-    root.append(E.back, E.left, E.file, E.sizes, E.panels, E.top, E.toolrow, E.phTop, E.phBottom, E.bar, E.phChip, E.phMap, E.island, E.panel, E.strip, E.list, E.menu, E.frameBar, E.phZoom, E.phPop, E.phFan, E.phShow, E.zoomBadge, E.undoBadge, E.narrow);
+    // ★V241k (D-M3-43・A-210): 範囲を浮かせている間（変形の途中）と、液状化の「四隅」の途中は、絵の場所の下の端の真ん中に［やめる］［確定］
+    //  （手続きはパネルのものと同じ）。途中でないときは出さない
+    E.phDecide = h(
+      "div",
+      "mb-phdecide mb-ui",
+      btn("mb-wide", t("ed.common.cancelMark.btn"), () => this.mbDecide(false), txt("", t("ed.common.cancelMark.btn"))),
+      btn("mb-wide mb-go", t("ed.common.commit.btn"), () => this.mbDecide(true), icon("check", 20), txt("", t("ed.common.commit.btn")))
+    );
+    for (const k of ["panel", "strip", "menu", "frameBar", "narrow", "list", "island", "phZoom", "phMap", "phPop", "phFan", "phShow", "phChip", "phDecide"]) E[k].hidden = true;
+    // ★V241k (D-M3-40・A-207): 絵の上に出したままの部品（コマの札・地図・［全体を見る］・［ツールを表示］）は、シートとパネル（E.panel）より前＝下に置く
+    //  （重なる所は隠れて押せない）。シートとパネルより後ろ＝上に出るのは、開いた人がすぐ閉じる一覧（帯・まとめたボタンの一覧・メニュー・コマのメニュー・
+    //  小さな一覧・扇）と、1 秒ほどで消える札（倍率・取り消し）と、入らないときの案内だけ。確認の箱とお知らせは別の層（#mb-layer）
+    root.append(E.back, E.left, E.file, E.sizes, E.panels, E.top, E.toolrow, E.phTop, E.phBottom, E.bar, E.phChip, E.phMap, E.phZoom, E.phShow, E.phDecide, E.island, E.panel, E.strip, E.list, E.menu, E.frameBar, E.phPop, E.phFan, E.zoomBadge, E.undoBadge, E.narrow);
     this.mbFilmDisconnect();
     this.mbFilms = [
       { el: E.film, big: false, obs: null, visible: new Set() },
@@ -1237,7 +1258,10 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
       const bottom = ng ? ng.bottom : lg!.bottom;
       E.phBottom.style.top = `${bottom.y}px`;
       E.phBottom.style.height = `${bottom.h}px`;
-      E.phBottom.style.paddingBottom = `${safe.bottom}px`;
+      // ★V241k (D-M3-41・A-208): 低は、部品をツールバーの見えている高さ（40＋下の安全域）の真ん中に（安全域の半分を上へ回す）
+      const shift = lg ? lg.bottomShift : 0;
+      E.phBottom.style.paddingTop = lg ? `${shift}px` : "";
+      E.phBottom.style.paddingBottom = `${safe.bottom - shift}px`;
       E.phShow.style.left = `${show.x}px`;
       E.phShow.style.top = `${show.y}px`;
       E.phShow.style.width = `${show.w}px`;
@@ -1729,6 +1753,8 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     pic.style.height = `${H * s}px`;
     pic.classList.toggle("mb-settling", animate && !this.mbReducedMotion());
     pic.style.transform = `translate(${cx - (W * s) / 2 - PIC_BORDER}px, ${cy - (H * s) / 2 - PIC_BORDER}px) rotate(${v.rotationDeg}deg)${this.mbFlip ? " scaleX(-1)" : ""}`;
+    // ★V241k (D-M3-36): めくるの軸（translate で動かす前の箱の真ん中）から、見えている絵の真ん中までの縦の距離
+    pic.style.setProperty("--mb-page-cy", `${mbPageCy(cy, PIC_BORDER + (H * s) / 2)}px`);
     this.mbSyncHud();
     this.mbPaintUi();
   }
@@ -1761,7 +1787,10 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     this.mbPicLayout(pic, { sx: ew / W, sy: eh / H });
     // 枠の箱は、線の外の透明 2（margin）の内に置かれる＝位置から引く
     pic.style.transform = `translate(${px - (PIC_BORDER - LINE)}px, ${py - (PIC_BORDER - LINE)}px) rotate(${v.rotationDeg}deg)${this.mbFlip ? " scaleX(-1)" : ""}`;
+    // ★V241k (D-M3-36): めくるの軸（枠の左上＝線の外の透明 2 の内）から、見えている絵の真ん中までの縦の距離
+    pic.style.setProperty("--mb-page-cy", `${mbPageCy(r.y + r.h / 2 - (box ? PHONE_HAIR / dpr : 0), PIC_BORDER - LINE)}px`);
     this.mbSyncHud();
+    this.mbPlaceDecide(); // ★V241k (D-M3-43): ［全体を見る］と地図が動いたら置き直す
     this.mbPaintUi();
   }
   /** 絵の canvas の置き方を切り替える: スマホ＝320×240 のまま拡大の行列で合わせる（軸は左上）／広と中＝今までどおり枠いっぱい（書いた値を消す） */
@@ -2734,6 +2763,7 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     const i = Math.max(0, PEN_SIZES.indexOf(this.penSize as (typeof PEN_SIZES)[number]));
     const dd = [4, 6, 8, 11, 15, 20][i] ?? 8;
     E.phSizeDot.style.width = E.phSizeDot.style.height = `${dd}px`;
+    E.phSizeNum.textContent = String(this.penSize);
     E.phColorDot.style.setProperty("--sw", this.colorHex || "transparent");
     E.phColorDot.classList.toggle("mb-clear", !this.colorHex);
     // 透かす（オンは黄・スマホだけの印。段数と向きは「表示」）
@@ -2761,6 +2791,12 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
   /** まとまりの中の 1 つに持ち替える（コアへは今の口だけ＝図形の種類と塗り・tool.*） */
   private mbPhPick(m: PhMember): void {
     this.mbCloseTransient();
+    // ★V241k (D-M3-44): ［このコマの絵を消す］＝「その他」の同じ名前のものと同じ手続き。消したあともツールは消しゴム
+    if (m.action === "clearFrame") {
+      if (this.tool !== m.tool) this.runCoreCommand(`tool.${m.tool}`);
+      this.runCoreCommand("edit.clearFrame");
+      return;
+    }
     if (m.shape) {
       if (this.shapeKind !== m.shape.kind) this.setShapeKind(m.shape.kind);
       this.shapeFill = m.shape.fill;
@@ -3104,8 +3140,8 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     if (!cv || !this.mbMapShown) return;
     const ctx = cv.getContext("2d");
     if (!ctx) return;
-    const f = this.project.frames[this.frameIndex];
-    if (!f || (this.sleepOn && frameHasAsleep(f))) {
+    // ★V241k (D-M3-35): 眠っていれば白のままにして印を立てる（窓を起こし終えたら mbRepaintNow が描き直す）
+    if (this.mbNowAsleep()) {
       ctx.clearRect(0, 0, cv.width, cv.height);
       return;
     }
@@ -3504,6 +3540,7 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     }, icon(ld.visible ? "eye" : "eye-off", 20));
     const thumb = document.createElement("canvas");
     thumb.className = "mb-lthumb";
+    thumb.dataset.lid = ld.id; // ★V241k (D-M3-35): 窓を起こし終えたあとに描き直す的
     thumb.width = 104;
     thumb.height = 82;
     this.mbPaintLayerThumb(thumb, ld.id);
@@ -3719,9 +3756,15 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
 
   private mbPaintLayerThumb(cv: HTMLCanvasElement, id: string): void {
     const f = this.project.frames[this.frameIndex];
-    const b = f?.layers[id];
     const ctx = cv.getContext("2d");
-    if (!ctx || !b) return;
+    if (!ctx) return;
+    // ★V241k (D-M3-35): 眠っていれば白のままにして印を立てる（前のコマの絵を残さない・窓を起こし終えたら描き直す）
+    if (this.mbNowAsleep()) {
+      ctx.clearRect(0, 0, cv.width, cv.height);
+      return;
+    }
+    const b = f?.layers[id];
+    if (!b) return;
     const img = new ImageData(W, H);
     const lut = this.project.colorTable;
     for (let i = 0; i < W * H; i++) {
@@ -3882,7 +3925,8 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
       mini.className = "mb-mini";
       mini.width = W;
       mini.height = H;
-      presentToCanvas(compositeFrame(this.project, this.frameIndex), mini);
+      // ★V241k (D-M3-35): 眠っていれば白のまま（窓を起こし終えたら mbRepaintNow が描く）
+      if (!this.mbNowAsleep()) presentToCanvas(compositeFrame(this.project, this.frameIndex), mini);
       el.append(mini);
     }
   }
@@ -4450,10 +4494,9 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
           this.paintFilmThumb(i);
         } else {
           v.visible.delete(i);
-          // 見えなくなったら canvas を手放す。眠っているコマは、戻ってきたときに描き直せない（起こさない）ので持ち続ける
-          const f = this.project.frames[i];
+          // 見えなくなったら canvas を手放す。★V241k (D-M3-35): 眠っているコマも、戻ってきたときに起こして描き直せるので手放す
           const cv = fr.querySelector("canvas");
-          if (cv && !(f && this.sleepOn && frameHasAsleep(f))) {
+          if (cv) {
             cv.width = cv.height = 0;
             cv.remove();
           }
@@ -4821,7 +4864,31 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     this.renderWork((composite) => {
       if (this.mbArt) presentToCanvas(composite, this.mbArt);
       this.mbArt?.classList.toggle("mb-paper-clear", this.project.frames[this.frameIndex]?.paper === 0);
+      // ★V241k (D-M3-35・A-172): 窓（いまのコマと前後）が起きて描けた → 眠っていて白のままにした小さな絵を描き直す
+      if (this.mbNowBlank) this.mbRepaintNow();
     });
+  }
+  /** ★V241k (D-M3-35): いまのコマを描く小さな絵（地図・レイヤーの札・レイヤーの行・iPad の見本）のどれかを、いまのコマが眠っていて白のままにしたか */
+  private mbNowBlank = false;
+  /** ★V241k: いまのコマが眠っているか（小さな絵を描けない）。眠っていれば白のままにした印を立てる */
+  private mbNowAsleep(): boolean {
+    const f = this.project.frames[this.frameIndex];
+    const asleep = !f || (this.sleepOn && frameHasAsleep(f));
+    if (asleep) this.mbNowBlank = true;
+    return asleep;
+  }
+  /** ★V241k (D-M3-35): 窓を起こし終えたあと（コアが renderCanvas をもう一度呼んだとき）に、白のままにした小さな絵を描き直す */
+  private mbRepaintNow(): void {
+    this.mbNowBlank = false;
+    if (this.mbPh()) {
+      this.mbPaintMap();
+      this.mbSyncPhLayer();
+    }
+    for (const cv of this.mbRoot?.querySelectorAll<HTMLCanvasElement>("canvas.mb-lthumb[data-lid]") ?? []) this.mbPaintLayerThumb(cv, cv.dataset.lid ?? "");
+    const mini = this.mbRoot?.querySelector<HTMLCanvasElement>("canvas.mb-mini");
+    if (mini && !this.mbNowAsleep()) presentToCanvas(compositeFrame(this.project, this.frameIndex), mini);
+    // 見えている帯の絵のうち、窓の中のもの（いまコアが起こしたコマ）も描き直す
+    for (const v of this.mbFilms) for (const i of v.visible) if (this.inSleepWindow(i)) this.paintFilmThumb(i);
   }
   protected override paintFilmThumb(i: number): void {
     // ★V241d (§3-5): いまのコマの絵が変わった（線を描き終えた・取り消し／やり直し・コマが替わった）→ 地図の絵とレイヤーの札の絵も描き直す
@@ -4837,11 +4904,13 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     }
     if (!targets.length) return;
     const f = this.project.frames[i];
-    // 眠っているコマは起こさない（大きい作品のメモリ）。白のままにして、起きたときに描く
+    // ★V241k (D-M3-35・A-172): 眠っているコマは、読みで起こして描き、窓の外ならすぐ眠らせ直す（PC の paintFilmThumbAwake と同じ形）。
+    //  起こすのは 1 コマずつ順に（mbPumpThumbs）。それまでは空にしておく
     if (!f || (this.sleepOn && frameHasAsleep(f))) {
       // ★V223: 描かないときも、作ったばかりの canvas を空にしておく（シミュレーターの WebKit で、手放した別のコマの絵が
       //  赤と青が入れ替わった色で残って見えた＝描いていない canvas に前の中身が出た）
       for (const fr of targets) fr.getContext("2d")?.clearRect(0, 0, fr.width, fr.height);
+      if (f) this.mbQueueThumbWake(i);
       return;
     }
     const comp = compositeFrame(this.project, i);
@@ -4849,6 +4918,50 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     for (const fr of targets) {
       const ctx = fr.getContext("2d");
       if (ctx) this.mbThumbTo(fr, ctx, rgba);
+    }
+  }
+  /** ★V241k (D-M3-35): 眠っているコマの帯の絵を描くために起こす順番（コマの番号）と、起こしている途中か */
+  private mbWakeQ: number[] = [];
+  private mbWaking = false;
+  private mbWakeLater: number | null = null;
+  private mbQueueThumbWake(i: number): void {
+    if (!this.mbWakeQ.includes(i)) this.mbWakeQ.push(i);
+    void this.mbPumpThumbs();
+  }
+  /** 見えている帯の絵か（島の帯も） */
+  private mbThumbVisible(i: number): boolean {
+    return this.mbFilms.some((v) => v.visible.has(i));
+  }
+  /** ★V241k (D-M3-35): 眠っているコマを 1 コマずつ読みで起こして帯の絵を描き、窓の外なら（片づけを止めていなければ）すぐ眠らせ直す。
+   *  再生中・描いている間・コマを運んでいる間は後回し（終わってから描く）。待つ間に見えなくなったものは飛ばす */
+  private async mbPumpThumbs(): Promise<void> {
+    if (this.mbWaking) return;
+    this.mbWaking = true;
+    try {
+      while (this.mounted && this.mbWakeQ.length) {
+        if (this.playing || this.mbDrawing || this.mbFrameDrag) {
+          if (this.mbWakeLater == null)
+            this.mbWakeLater = window.setTimeout(() => {
+              this.mbWakeLater = null;
+              void this.mbPumpThumbs();
+            }, 300);
+          return;
+        }
+        const i = this.mbWakeQ.shift()!;
+        const f = this.project.frames[i];
+        if (!f || !this.mbThumbVisible(i)) continue;
+        if (!(this.sleepOn && frameHasAsleep(f))) {
+          this.paintFilmThumb(i);
+          continue;
+        }
+        await wakeFrame(this.project, f, "read");
+        if (!this.mounted || this.project.frames[i] !== f) continue; // 間にコマが動いた
+        if (this.mbThumbVisible(i) && !frameHasAsleep(f)) this.paintFilmThumb(i);
+        // ★V216b と同じ: 片づけを止めている間は眠らせ直さない
+        if (!this.inSleepWindow(i) && !this.sweepHeld()) await sleepFrame(this.project, f, this.sharedLayerIds(), true);
+      }
+    } finally {
+      this.mbWaking = false;
     }
   }
   protected override rebuildFilm(): void {
@@ -5064,6 +5177,47 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     } else if (this.mbStrip === "transform") this.mbCloseOverlays();
     if (this.mbStrip === "warp") this.mbRestrip();
     else if (this.mbSheetStrip("warp")) this.mbRenderPanel();
+    this.mbPlaceDecide(); // ★V241k (D-M3-43)
+  }
+  /** ★V241k (D-M3-43): 絵の上の［確定］［やめる］。パネルの［確定］［やめる］と同じ手続き（変形＝commitTransform・cancelTransformAndReturn／四隅＝commitCornerWarp・cancelCornerWarp） */
+  private mbDecide(commit: boolean): void {
+    if (this.cornerActive) {
+      if (commit) void this.commitCornerWarp();
+      else this.cancelCornerWarp();
+      return;
+    }
+    if (!this.xformActive) return;
+    if (commit) void this.commitTransform().then(() => this.mbCloseOverlays());
+    else {
+      this.cancelTransformAndReturn();
+      this.mbCloseOverlays();
+    }
+  }
+  /** ★V241k (D-M3-43): ［確定］［やめる］の置き場。スマホ（狭・低）だけ。絵の場所の下の端の真ん中（［全体を見る］と地図と同じ下の線）。
+   *  見えている［全体を見る］か地図に横で重なるなら、その上 8 へ上げる。開いているシート・パネル・島は避ける（mbHudPlace と同じ）。場所が無ければ出さない */
+  private mbPlaceDecide(): void {
+    const E = this.mbEl;
+    const el = E.phDecide;
+    if (!el) return;
+    const area = this.mbArea();
+    const on = !!area && this.mbPh() && !this.mbNarrow && (this.xformActive || this.cornerActive);
+    if (!on || !area) {
+      el.hidden = true;
+      return;
+    }
+    const hud = this.mbHudPlace(area, this.mbLowGeo());
+    el.hidden = !hud.room;
+    if (el.hidden) return;
+    const w = el.offsetWidth;
+    const hh = el.offsetHeight;
+    const x = area.x + area.w / 2 - w / 2;
+    let bottom = hud.bottom;
+    const over = (o: HTMLElement | undefined, ox: number, ow: number, oh: number): number => (o && !o.hidden && ox < x + w && ox + ow > x ? oh : 0);
+    const lift = Math.max(over(E.phZoom, hud.zoomX, E.phZoom?.offsetWidth ?? 0, PH_ZOOM_H), over(E.phMap, hud.mapX, PHONE_MAP.w, PHONE_MAP.h));
+    if (lift > 0) bottom -= lift + PH_HUD_GAP;
+    el.style.left = `${x}px`;
+    el.style.top = `${bottom - hh}px`;
+    if (bottom - hh < area.y + 8) el.hidden = true;
   }
   protected override muteFloatingOverlays(on: boolean): void {
     // 変形の間は、パネルと太さを薄くする（ツールの帯は決めるボタンがあるので薄くしない）
@@ -5150,7 +5304,16 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
   protected override playStateShown(playing: boolean): void {
     // ★V231 (Q-2): 音のある作品を再生している間だけ、消音のスイッチに関係なく鳴らす（止めたら戻す）
     const a = this.project?.audio;
-    playbackSession(playing && !!a && (!!a.bgm || a.se.length > 0));
+    const sound = playing && !!a && (!!a.bgm || a.se.length > 0);
+    playbackSession(sound);
+    // ★V241k (A-212 の E-4): 島と操作パネルには作品の名前と「メモアニマ」（そこから止めると再生も止まる）・止めたら消す
+    nowPlaying(sound ? this.mbTitle() : null, () => {
+      if (this.playing) this.stopPlayback();
+    });
+    // ★V241k (A-212): 共有の AudioContext を作り直す前に、描く画面の再生を止める（1 回だけ登録）
+    this.mbAudioReset ??= onAudioReset(() => {
+      if (this.mounted && this.playing) this.stopPlayback();
+    });
     const b = this.mbEl.play;
     if (!b) return;
     b.replaceChildren(icon(playing ? "pause" : "play", 22));
@@ -5264,6 +5427,15 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
 export function mbHitSizesFor(scale: number): XformHitSizes {
   const r = HIT_PT / 2 / Math.max(0.01, scale);
   return { hit: Math.max(6, r), ring: Math.max(12, r * 2), corner: Math.max(8, r) };
+}
+
+/**
+ * ★V241k (D-M3-36・A-203): めくるの動きの軸（枠の transform-origin の画面の縦の位置）から、見えている絵の真ん中までの縦の距離。
+ *  editor.css の .mb-anim-page が、縮んだ量をこの距離で打ち消す。centerY＝見えている絵の真ん中・pivotY＝軸
+ */
+export function mbPageCy(centerY: number, pivotY: number): number {
+  const d = centerY - pivotY;
+  return Number.isFinite(d) ? Math.round(d * 1000) / 1000 : 0;
 }
 
 /** 回した絵の外接の箱の大きさ（絵の中身・view/phoneView.ts の boundSize と同じ） */

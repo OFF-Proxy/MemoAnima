@@ -16,7 +16,8 @@ import { playStartFrame } from "../../editor/playStart";
 import { PlayClock, startTimeOf, type BgmPlan, type PlayHost } from "../../editor/playClock";
 import { wakeFrame, sleepFrame, frameHasAsleep } from "../../editor/sleep";
 import { AudioPreview, bgmPlaybackRate, normalizeTrim } from "../../editor/audio";
-import { playbackSession } from "../ios/audioSession";
+import { playbackSession, onAudioReset, nowPlaying } from "../ios/audioSession";
+import { t } from "../../i18n";
 
 /** 先回りして起こすコマの数（PC の PREVIEW_AHEAD） */
 export const PREVIEW_AHEAD = 8;
@@ -66,7 +67,12 @@ export class LibraryPreview {
   /** 描き直した数（検査と確かめ画面: 止めている 1 分間に増えない） */
   paints = 0;
 
-  constructor(private view: PreviewView) {}
+  constructor(private view: PreviewView) {
+    // ★V241k (A-212): 前に戻ったとき・中断から戻ったときに共有の AudioContext を作り直す前に、鳴らしている再生を止める（iOS だけ呼ばれる）
+    onAudioReset(() => {
+      if (this.playing) this.stop();
+    });
+  }
 
   project(): Project | null {
     return this.pp;
@@ -300,6 +306,8 @@ export class LibraryPreview {
     let prep: { bgm: AudioBuffer | null } = { bgm: null };
     // ★V231 (Q-2): 音のある再生を始めるときだけ、消音のスイッチに関係なく鳴らす（止めたら戻す）
     playbackSession(!!bgm || se.length > 0);
+    // ★V241k (A-212 の E-4): 島と操作パネルには「localhost」でなく作品の名前と「メモアニマ」（そこから止めると再生も止まる）
+    if (bgm || se.length > 0) nowPlaying(document.querySelector(".mb-lib-card.mb-on .mb-lib-cardname > span")?.textContent || t("app.name.label"), () => this.stop());
     try {
       prep = await this.audio.preparePlay(bgm, se);
     } catch {
@@ -365,6 +373,7 @@ export class LibraryPreview {
     clock?.stop();
     this.audio.stop();
     playbackSession(false);
+    nowPlaying(null); // ★V241k: 止めたら島から消す
     if (was) this.view.changed();
   }
 }

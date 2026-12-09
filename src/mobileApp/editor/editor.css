@@ -237,6 +237,8 @@ body {
   border-radius: 999px;
   border: 2px solid var(--line);
   background: var(--sw, var(--panel));
+  /* ★V241k (D-M3-42・A-209): 外の線の内側に紙の色の輪（パレットで選んだ色と同じ形）＝黒・白・透明・夜の紙のどれでも「色の丸」と分かる */
+  box-shadow: inset 0 0 0 2px var(--panel);
 }
 
 /* ---------------- 下の帯 ---------------- */
@@ -1112,15 +1114,17 @@ body {
     transform: translateX(250%);
   }
 }
+/* ★V241k (部F-4): 開くときの動きは transform でなく scale・translate（個別の性質）で動かす。部品の位置の transform（キーボードの分だけ上げる
+ *  シートの translateY ほか）を動きの間だけ上書きして、0.2 秒ほど跳ねていた。個別の性質は transform と重ねて掛かる（動きの形と長さは同じ） */
 @keyframes mb-pop {
   0% {
-    transform: scale(0.94);
+    scale: 0.94;
   }
   60% {
-    transform: scale(1.02);
+    scale: 1.02;
   }
   100% {
-    transform: scale(1);
+    scale: 1;
   }
 }
 @keyframes mb-flipin {
@@ -1136,14 +1140,23 @@ body {
     opacity: 0;
   }
 }
+/* ★V241k (D-M3-36・A-203): めくるの動きの間、絵の見えている真ん中を動かさない。
+ *  傾き（rotate: x 9deg）と縮み（scale: 1 0.97）は今までどおり。どちらも枠の transform-origin を軸に掛かるので（スマホは絵の場所の左上・
+ *  iPad は translate で動かす前の箱の真ん中）、軸から見えている絵の真ん中までの縦の距離（--mb-page-cy・画面が置き方を決めるたびに書く）の
+ *  ぶんだけ、縮んだ量を translate で打ち消す。遠近（perspective）は無いので、傾きは縦を cos で縮めるだけ＝打ち消す量は
+ *  cy × (1 − 縮み × cos 傾き)。進み（--mb-page-k＝1 → 0）を 1 つの数で動かし、3 つを同じ数から決める（どのこまでも真ん中がずれない）。
+ *  長さ 0.16s・ease-out・出さない決まり（設定・視差効果を減らす・描いている間・再生中）は変えない */
+@property --mb-page-k {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
 @keyframes mb-page {
   0% {
-    rotate: x 9deg;
-    scale: 1 0.97;
+    --mb-page-k: 1;
   }
   100% {
-    rotate: x 0deg;
-    scale: 1 1;
+    --mb-page-k: 0;
   }
 }
 .mb-anim-pop {
@@ -1157,6 +1170,9 @@ body {
 }
 .mb-anim-page {
   animation: mb-page 0.16s ease-out;
+  rotate: x calc(9deg * var(--mb-page-k));
+  scale: 1 calc(1 - 0.03 * var(--mb-page-k));
+  translate: 0 calc(var(--mb-page-cy, 0px) * (1 - (1 - 0.03 * var(--mb-page-k)) * cos(9deg * var(--mb-page-k))));
 }
 .mb-drawing .mb-anim-pop,
 .mb-drawing .mb-anim-page {
@@ -1626,11 +1642,11 @@ body {
 }
 @keyframes mb-slide {
   from {
-    transform: translateY(18px);
+    translate: 0 18px;
     opacity: 0;
   }
   to {
-    transform: none;
+    translate: 0 0;
     opacity: 1;
   }
 }

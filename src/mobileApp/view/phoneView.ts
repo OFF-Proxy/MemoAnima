@@ -4,6 +4,7 @@
 // ★広と中（iPad）はこのファイルを通らない（今までどおり view/zoom.ts の viewGeo・settleGeo・clampToEdges・carryViewGeo）。
 // ★決まり（§3）:
 //  - 倍率は自由（寄せない・補間しない）。範囲は「全体」〜×32 で、触れている間も外へ出ない（§3-2）
+//    ★V241k (REQ v0.14・D-M3-38・A-205): 下限は「全体の倍率の半分」（PHONE_ZOOM_MIN_FRAC）。離しても戻らない（寄せない）
 //  - ずらせる範囲は「絵の場所の真ん中の点が、いつも絵の上」（端を含む・回した形も同じ・§3-3）。行き過ぎて戻る動きは無い
 //  - ★V241f (v0.7 §3-3・D-M3-22): 全体の倍率でも、同じ決まりの中でずらせる（全体の位置に固定しない）。全体と数えるのは倍率と位置の両方が同じときだけ
 //  - 絵の場所が変わるとき（隠す／表示・縦と横・大きさ）は phoneCarry の 1 つ（§3-8）
@@ -13,6 +14,8 @@ import { PIC_W, PIC_H, PIC_BORDER, alignToDevice, snapRotation, type Rect, type 
 
 /** 上限（1 ドットが 32pt）と、1 こまの間に変わる比の限り（壊れた入力で飛ばない） */
 export const PHONE_ZOOM_MAX = 32;
+/** ★V241k (D-M3-38): 倍率の下限＝全体の倍率 × この値（全体より小さくして、絵いっぱいの選択範囲の取っ手と回転の輪を画面の内に入れる） */
+export const PHONE_ZOOM_MIN_FRAC = 0.5;
 export const PHONE_STEP_MIN = 0.25;
 export const PHONE_STEP_MAX = 4;
 /** 全体の空き（絵の中身から絵の場所の端まで）: ふつうは 6・低でツールを隠しているときは 3 */
@@ -115,24 +118,29 @@ export function phoneIsFit(v: View, area: PhoneArea, dpr: number): boolean {
   return Math.abs(v.scale - f.scale) < f.scale * 0.001 && Math.abs(v.x - f.x) < 0.5 && Math.abs(v.y - f.y) < 0.5;
 }
 
-/** ★倍率の範囲（§3-2）: 全体〜×32。fitDeg＝下限の全体を数える向き（ひねっている途中は、指を置いたときの向き） */
+/** ★V241k (D-M3-38): 倍率の下限＝全体の倍率の半分。fitDeg＝全体を数える向き */
+export function phoneMinScale(area: PhoneArea, fitDeg = 0): number {
+  return phoneFitScale(area, fitDeg) * PHONE_ZOOM_MIN_FRAC;
+}
+
+/** ★倍率の範囲（§3-2）: 全体の半分〜×32（★V241k）。fitDeg＝下限の全体を数える向き（ひねっている途中は、指を置いたときの向き）。壊れた数は全体 */
 export function phoneClampScale(s: number, area: PhoneArea, fitDeg = 0): number {
   const fit = phoneFitScale(area, fitDeg);
   if (!fin(s) || s <= 0) return fit;
-  return clampN(s, fit, PHONE_ZOOM_MAX);
+  return clampN(s, phoneMinScale(area, fitDeg), PHONE_ZOOM_MAX);
 }
 
 /**
  * ★倍率の範囲とずらせる範囲を当てる（§3-2・§3-3）。
- *  - 倍率を全体〜×32 に収める（絵の真ん中はそのまま）
+ *  - 倍率を全体の半分〜×32 に収める（絵の真ん中はそのまま・★V241k）
  *  - ★V241f: 全体の倍率でも全体の位置に固定しない（D-M3-22）
  *  - 絵の場所の真ん中の点を絵の座標に直して、0〜320・0〜240 に収める（回した形も同じ式）
  *  - 決まりを破っていなければ、受け取った値をそのまま返す（1 画素も動かさない）
  */
 export function phoneClamp(v: View, area: PhoneArea, dpr: number, fitDeg = v.rotationDeg): View {
   if (!fin(v.scale) || !fin(v.x) || !fin(v.y) || !fin(v.rotationDeg) || v.scale <= 0) return phoneFit(area, 0, dpr);
-  const fit = phoneFitScale(area, fitDeg);
-  const s = clampN(v.scale, fit, PHONE_ZOOM_MAX);
+  // ★V241k (D-M3-38): 下限は全体の半分（全体より小さいときも、ずらせる範囲は下の §3-3 のまま）
+  const s = clampN(v.scale, phoneMinScale(area, fitDeg), PHONE_ZOOM_MAX);
   // ★V241f (REQ v0.7 §3-3・D-M3-22): 全体の倍率でも、全体の位置に固定しない（固定すると、角を見ていて縮めきった 1 こまで絵が真ん中へ飛んだ）。
   //  当てるのは、倍率の範囲と「絵の場所の真ん中の点が絵の上」だけ
   const pc = viewCenter(v);
@@ -208,7 +216,7 @@ export function phoneTurnedOnly(start: View, end: View): boolean {
  * ★絵の場所が変わるとき（§3-8 の 2〜4）。kind＝"tools"（ツールを隠す／表示する）・"resize"（縦と横の切り替え・画面の大きさ）。
  *  - 全体を見ていた（前の絵の場所が無いときも）→ 新しい絵の場所の全体
  *  - 広げていた → "tools" は動かさない／"resize" は倍率そのままで、前の真ん中にあった絵の点を新しい真ん中へ
- *  - そのあと範囲を当てる（倍率が新しい全体より小さければ、絵の場所の真ん中を軸に全体の倍率まで上げる。全体と同じになれば全体）。
+ *  - そのあと範囲を当てる（倍率が新しい下限＝全体の半分より小さければ、絵の場所の真ん中を軸に下限まで上げる・★V241k。全体と同じになれば全体）。
  *    破っていなければ 1 画素も動かさない
  */
 export function phoneCarry(prev: PhoneArea | null, next: PhoneArea, v: View, kind: "tools" | "resize", dpr: number): View {
@@ -223,12 +231,13 @@ export function phoneCarry(prev: PhoneArea | null, next: PhoneArea, v: View, kin
     const b = areaCenter(next);
     w = { ...cur, x: cur.x + (b.x - a.x), y: cur.y + (b.y - a.y) };
   }
-  const fitN = phoneFitScale(next, rot);
-  if (w.scale < fitN) {
+  // ★V241k (D-M3-38): 上げるのは、新しい絵の場所の下限（全体の半分）より小さいときだけ。全体より小さくしてある絵も、下限の内なら広げた絵と同じに運ぶ
+  const minN = phoneMinScale(next, rot);
+  if (w.scale < minN) {
     const c = areaCenter(next);
     const pc = viewCenter(w);
-    const k = fitN / w.scale;
-    w = viewFromCenter({ x: c.x + (pc.x - c.x) * k, y: c.y + (pc.y - c.y) * k }, fitN, rot);
+    const k = minN / w.scale;
+    w = viewFromCenter({ x: c.x + (pc.x - c.x) * k, y: c.y + (pc.y - c.y) * k }, minN, rot);
   }
   const r = phoneClamp(w, next, dpr);
   return phoneIsFit(r, next, dpr) ? phoneFit(next, rot, dpr) : r;

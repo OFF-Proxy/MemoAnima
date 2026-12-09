@@ -19,7 +19,7 @@ import { ioLock } from "../../mobile/io/ioLock";
 import { IoRefusal } from "../../mobile/ioPort";
 import { bgmPlaybackRate, decodeAudio, ensureAudioRunning, getAudioCtx } from "../../editor/audio";
 import { FPS_TABLE, type SeTrack } from "../../editor/model";
-import { playbackSession } from "../ios/audioSession";
+import { playbackSession, onAudioReset } from "../ios/audioSession";
 import { AudioSheetModel, audioGate, type AudioCore, type AudioPicked } from "./audioModel";
 
 /** シートが描く画面に頼むこと（コアの口＋音を鳴らす・止める・効果音の組み直しの知らせ） */
@@ -144,6 +144,11 @@ export async function openAudioSheet(host: AudioSheetHost): Promise<void> {
   let buffer: AudioBuffer | null = null;
   let node: AudioBufferSourceNode | null = null;
   let gain: GainNode | null = null;
+  // ★V241k (D-M3-39・A-206): 鳴っている所（PC の音のパネルの再生ヘッドと同じ＝頭出しから終わりまで・止めると消える）。
+  //  t0＝鳴らし始めた AudioContext の時刻・ts と te＝鳴らす区間（秒）・rate＝速さ
+  let head: { ctx: AudioContext; t0: number; ts: number; te: number; rate: number } | null = null;
+  let headRaf = 0;
+  const headPos = (): number | null => (head ? Math.min(head.te, head.ts + Math.max(0, head.ctx.currentTime - head.t0) * head.rate) : null);
   let closed = false;
 
   const bgmBox = h("div", "mb-au-box");
@@ -165,6 +170,9 @@ export async function openAudioSheet(host: AudioSheetHost): Promise<void> {
     }
     gain?.disconnect();
     gain = null;
+    head = null;
+    cancelAnimationFrame(headRaf);
+    drawWave(); // ★V241k: 線を消す
     playbackSession(false);
     paintTrial();
   };
@@ -201,6 +209,14 @@ export async function openAudioSheet(host: AudioSheetHost): Promise<void> {
     node = n;
     gain = g;
     n.start(0, ts, te - ts);
+    // ★V241k (D-M3-39): 鳴っている所の線を、止まるまで毎こま描く
+    head = { ctx, t0: ctx.currentTime, ts, te, rate: n.playbackRate.value };
+    const tick = () => {
+      if (node !== n || closed) return;
+      drawWave();
+      headRaf = requestAnimationFrame(tick);
+    };
+    headRaf = requestAnimationFrame(tick);
     paintTrial();
   };
   let trialBtn: HTMLElement | null = null;
@@ -211,6 +227,28 @@ export async function openAudioSheet(host: AudioSheetHost): Promise<void> {
     trialBtn.replaceChildren(icon(on ? "pause" : "play", 18), txt("", label));
     trialBtn.ariaLabel = label;
   };
+
+  // ★V241k (A-212 の E-5): 効果音の［聞く］は、鳴り終わったら口を戻す（シートを閉じるまで "playback" のままにすると、ほかのアプリの音楽が止まったままになる）。
+  //  長さは効果音を読んで数える（読めなければ 3 秒）。曲を試しに鳴らしている間は戻さない（止めたときに戻る）
+  let listenTimer: number | null = null;
+  let listenGen = 0;
+  const listenEnd = (se: SeTrack) => {
+    const gen = ++listenGen;
+    const done = (sec: number) => {
+      if (gen !== listenGen) return;
+      if (listenTimer != null) window.clearTimeout(listenTimer);
+      listenTimer = window.setTimeout(() => {
+        listenTimer = null;
+        if (gen === listenGen && !closed && !trialOn()) playbackSession(false);
+      }, Math.max(0, sec) * 1000 + 300);
+    };
+    void decodeAudio(se.data).then((b) => done(b.duration), () => done(3));
+  };
+  // ★V241k (A-212): 共有の AudioContext を作り直す前に、試しの曲と効果音を止める
+  const unReset = onAudioReset(() => {
+    stopTrial();
+    host.stopSe();
+  });
 
   // ---------------- 波形 ----------------
   let wave: HTMLCanvasElement | null = null;
@@ -281,6 +319,13 @@ export async function openAudioSheet(host: AudioSheetHost): Promise<void> {
     };
     knob(ts, cssVar(cv, "--orange"));
     knob(te, cssVar(cv, "--red"));
+    // ★V241k (D-M3-39): 鳴っている所（PC と同じ色・太さ 2）
+    const pos = headPos();
+    if (pos != null) {
+      const x = Math.max(dpr, Math.min(W - dpr, xOf(pos)));
+      cx.fillStyle = cssVar(cv, "--playhead");
+      cx.fillRect(x - dpr, 0, 2 * dpr, H);
+    }
   };
   let startIn: HTMLInputElement | null = null;
   let endIn: HTMLInputElement | null = null;
@@ -463,6 +508,7 @@ export async function openAudioSheet(host: AudioSheetHost): Promise<void> {
           btn("mb-dlg-btn mb-plain mb-au-btn", t("ed.audio.se.listen.title"), () => {
             playbackSession(true);
             host.fireSe(se);
+            listenEnd(se);
           }, icon("listen", 18), txt("", t("ed.audio.se.listen.title"))),
           btn(`mb-dlg-btn mb-plain mb-au-btn${placed ? " mb-on" : ""}`, placeLabel, () => model.seTogglePlace(se.id), icon("pin", 18), txt("", placeLabel)),
           btn("mb-dlg-btn mb-plain mb-au-btn", t("ed.audio.se.delete.title"), () => model.seDelete(se.id), icon("trash", 18), txt("", t("ed.audio.delete.btn")))
@@ -519,6 +565,8 @@ export async function openAudioSheet(host: AudioSheetHost): Promise<void> {
     ],
   });
   closed = true;
+  unReset();
+  if (listenTimer != null) window.clearTimeout(listenTimer);
   stopTrial();
   host.stopSe();
   playbackSession(false);
