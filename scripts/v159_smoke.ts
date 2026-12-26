@@ -245,29 +245,17 @@ const OPS = (() => {
 // ---------------------------------------------------------------- 7. G-2 見本の大きさ
 {
   const css = fs.readFileSync(path.join(root, "src/styles.css"), "utf8");
-  const rule = (sel: string) => {
-    const m = css.match(new RegExp(sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\s*\\{([^}]*)\\}"));
-    if (!m) return null;
-    const w = m[1].match(/width:\s*(\d+)px/);
-    const h = m[1].match(/height:\s*(\d+)px/);
-    return w && h ? [Number(w[1]), Number(h[1])] : null;
-  };
-  const custom = rule(".tone-btn.custom canvas");
-  const normal = rule(".tone-btn canvas");
-  const wide = rule(".tone-btn.tone-wide canvas");
-  check("7 ★マイ柄の見本は 64×64（正方形＝登録時と同じ見え方）", !!custom && custom[0] === 64 && custom[1] === 64, String(custom));
-  check("7 組み込みトーンの縮小は維持（96×32）", !!normal && normal[0] === 96 && normal[1] === 32, String(normal));
-  check("7 2列ぶちぬきも維持（144×32）", !!wide && wide[0] === 144 && wide[1] === 32, String(wide));
-  // マイ柄のバッキングは正方形のまま（CSS だけで戻していることの確認）
+  // ★V244 (A-219・REQ_pc_next §7-1): 組み込みトーンは小さな四角（26px）に・見本の大きさは CSS でなく editor の paintDotPreview が決める形に変わった。
+  //  この節が守ること（マイ柄の見本は 64px の正方形のまま＝引き伸ばさない・組み込みトーンの縮小に巻き込まない）は今の形で見る。本物の画面の画素は v244_smoke [A]
   const ts = readEditorSource(root); // ★V213: editor.ts とコア
-  check(
-    "7 マイ柄のバッキングは正方形のまま（TS 側は無変更）",
-    /cv\.width = CUSTOM_CHIP_PX;\s*\n\s*cv\.height = CUSTOM_CHIP_PX;/.test(ts)
-  );
-  check(
-    "7 マイ柄の規則が組み込みトーンの規則より**後ろ**にある（打ち消せる位置）",
-    css.indexOf(".tone-btn.custom canvas") > css.indexOf(".tone-btn canvas")
-  );
+  check("7 ★マイ柄の見本は 64px の正方形（組み込みトーンの 26px に巻き込まない）", /const CUSTOM_CHIP_CSS = 64;/.test(ts) && /const TONE_CHIP_CSS = 26;/.test(ts) && /this\.paintCustomTone\(cv, CUSTOM_CHIP_CSS, ct\)/.test(ts));
+  // ★V244b (A-226): paintDotPreview は別ウィンドウの頁も使うので src/editor/kindShared.ts へ移した（中身は同じ字）。移す前の木では editor.ts にある
+  const shared = path.join(root, "src/editor/kindShared.ts");
+  const drawSrc = ts + (fs.existsSync(shared) ? "\n" + fs.readFileSync(shared, "utf8") : "");
+  const draw = drawSrc.match(/function paintDotPreview\([\s\S]*?\n\}\n/)?.[0] ?? "";
+  check("7 見本は縦と横が同じ大きさ（canvas の中も CSS も）＝柄が横に伸びない", /cv\.width = px;\s*cv\.height = px;\s*cv\.style\.width = cv\.style\.height = /.test(draw));
+  const sized = [...css.matchAll(/\.tone-btn[^{}]*canvas\s*\{([^}]*)\}/g)].filter((m) => /(?:^|\s)(?:width|height):/.test(m[1]));
+  check("7 CSS は見本の幅と高さを書かない（V158 の巻き込みの元＝CSS の引き伸ばしが無い）", /\.tone-btn canvas\s*\{/.test(css) && sized.length === 0, sized.map((m) => m[0]).join(" "));
 }
 
 _resetForTest();

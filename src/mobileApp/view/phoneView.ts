@@ -386,6 +386,8 @@ export interface DeviceBox {
  *  Android の WebView は、この「枠の中の位置」を物理画素の整数へ切り捨てて描く（4×密度の端数ぶん、絵が左上へ寄って映る）。
  *  エミュレーターの写しで、密度 1.875・2・2.5・2.625・2.75・2.8125・2.9375・3.5 の端数 0・0.25・0.5・0.75 がどれもこの量と同じだった（V242d の報告 部A）。
  *  iPhone（WebKit）は寄らない＝使わない
+ * ★V246g (A-199): 画面はもう使わない。Android のスマホの枠は余白と線を持たず（android.css）、canvas は枠の左上ちょうどに置くので端数が出ない。
+ *  この 2 つの関数と DeviceBox.lag は、前の回の測りを確かめる検査（v242d_smoke）のために残す
  */
 export function androidPicLag(dpr: number, inner: number = PIC_BORDER): number {
   const v = inner * dpr;

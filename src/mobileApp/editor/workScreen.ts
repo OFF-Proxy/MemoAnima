@@ -7,7 +7,7 @@
 import type { CoreCallbacks } from "../../editor/core/editorCore";
 import type { MobilePort } from "../../mobile/port";
 import { baseOfName, type MobileWorkSession, type SaveRequest } from "../../mobile/session";
-import { foldName } from "../../mobile/names";
+import { foldName, sameFingerprint } from "../../mobile/names";
 import { mergeEditorHiddenConfirms } from "../../galleryEntry";
 import { defaultAlbumName } from "../../i18n/defaults";
 import { t } from "../../i18n";
@@ -111,6 +111,7 @@ export class WorkScreen {
       log: (l) => d.log(l),
       saving: () => this.saving,
       settings: () => this.openSettings(),
+      exportWork: () => void this.exportWork(),
     }, { fingerDraw, penDevice, fourFingerTap: true, settings: ms });
     ed.mbTitleText = this.title();
     // 復元した作品（保存していない編集が残っている）は、開いたときから戻るときの確認が出る（dirty の setter が編集の印を通す）
@@ -184,7 +185,7 @@ export class WorkScreen {
   openSettings(): void {
     const d = this.deps;
     const ed = this.editor;
-    if (this.saving || this.closedOnce || this.settingsUi) return;
+    if (this.saving || this.exporting || this.closedOnce || this.settingsUi) return;
     ed.mbInterrupt();
     if (ed.mbSettingsBlocked()) return;
     ed.mbOtherOperation();
@@ -342,13 +343,65 @@ export class WorkScreen {
   }
 
   // =====================================================================================
+  // ★V253a (A-285): 描く画面から書き出す
+  // =====================================================================================
+
+  private exporting = false;
+
+  /** 保存先のファイルが、開いた（最後に保存した）ときのままか。「作品のファイル」の書き出しはファイルを写すので、違えば画面と食い違う */
+  private async diskIsSame(): Promise<boolean> {
+    const target = this.session.target;
+    if (!target) return false;
+    try {
+      const now = await this.deps.port.readWork(target.album, target.name);
+      return sameFingerprint(now.fingerprint, this.session.sourceFingerprint);
+    } catch {
+      return false; // 読めなければ保存の道に任せる（無い・移したは、保存が探す）
+    }
+  }
+
+  /** ★［書き出し］: 保存していない変更がある（か一度も保存していない）作品は先に保存し、保存できたときだけ、ライブラリと同じシートを出す。
+   *  作品は閉じない・オートセーブには触らない（保存の道の中のことだけ）。その間は描く画面を止める（線もキーボードも効かない）ので、
+   *  終わると同じコマ・同じ道具・同じ取り消しの列に戻る */
+  async exportWork(): Promise<void> {
+    const ed = this.editor;
+    if (this.exporting || this.saving || this.closedOnce || this.settingsUi) return;
+    ed.mbInterrupt();
+    if (ed.mbSaveBlocked()) return; // 保存が要らないときも、重い処理の最中・変形の途中は確定か取り消しが先
+    this.exporting = true;
+    ed.mbSetModal(true);
+    try {
+      ed.mbStopPlayback();
+      ed.mbCloseAll();
+      ed.mbOtherOperation();
+      // 保存していない変更がある・ファイルが外で置き換わった／消えた形は、先に保存する（［保存］と同じ道。できなければシートを出さない）
+      const unsaved = !this.session.target || this.session.dirty || ed.dirty || !(await this.diskIsSame());
+      if (unsaved && !(await this.save("overwrite", false))) return;
+      const target = this.session.target;
+      if (!target || this.closedOnce) return;
+      const holding = ed.mbHoldSweep();
+      try {
+        if (holding) await holding;
+        // 押したときに読む: シートは見た目の CSS とブラウザだけの部品（gif.js ほか）を読むので、この段取りを Node で読む検査が止まる
+        const { exportSheet } = await import("../library/ioSheets");
+        await exportSheet({ project: this.session.project, album: target.album, name: target.name, frame: ed.mbFrameIndex(), log: (l) => this.deps.log(l) });
+      } finally {
+        ed.mbReleaseSweep();
+      }
+    } finally {
+      this.exporting = false;
+      ed.mbSetModal(false);
+    }
+  }
+
+  // =====================================================================================
   // 戻る（UI §5-17）
   // =====================================================================================
 
   /** ★戻る（保存している間は何もしない・変形の途中は関所） */
   async back(): Promise<void> {
     const ed = this.editor;
-    if (this.saving) return;
+    if (this.saving || this.exporting) return; // ★V253a: 書き出しの途中は閉じない（箱が出ていない合間の Android の戻るボタン）
     if (ed.mbLeaveBlocked()) return;
     ed.mbInterrupt();
     ed.mbCloseAll();

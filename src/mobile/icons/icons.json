@@ -4,7 +4,7 @@
   "new": [
     "layers", "onion", "stabilizer", "more", "add", "post", "heart", "tool-options", "restore", "wobble", "fold", "unfold", "sort", "sound-off", "tools-show",
     "set-gesture", "set-confirm", "set-sync", "info", "hover-ring", "hover-cross", "g-pan-pinch", "g-tap2", "g-tap3", "g-twist", "g-tap4", "g-long-press", "undo-badge",
-    "shape-line", "shape-rect", "shape-ellipse", "shape-rect-fill", "shape-ellipse-fill", "focus-exit"
+    "shape-line", "shape-rect", "shape-ellipse", "shape-rect-fill", "shape-ellipse-fill", "focus-exit", "pip", "clip"
   ],
   "pc": [
     "pen", "brush", "eraser", "shape", "eyedrop", "move", "select", "transform", "warp", "text", "hand",
@@ -14,6 +14,6 @@
     "eye", "eye-off", "folder", "pin", "merge-down", "trash",
     "display", "project", "zoom", "listen", "folder-open", "close", "check",
     "chev-left", "chev-right", "chev-up", "chev-down", "gear", "clear",
-    "fill", "play", "tex-sand", "focus", "warn"
+    "fill", "play", "tex-sand", "focus", "warn", "lock", "cut-to-layer"
   ]
 }

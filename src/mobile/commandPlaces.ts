@@ -157,6 +157,7 @@ export const COMMAND_PLACES: readonly CommandPlace[] = [
   { id: "edit.thin", wide: p(["toolOptions", W]), medium: p(["toolOptions", M]), narrow: p(["toolOptionsSheet", N]) },
   // レイヤーのコピーと貼り付け（重ね貼りも＝A-109）: レイヤーのメニュー
   { id: "layer.copy", ...all("layerMenu") },
+  { id: "layer.cut", ...all("layerMenu") }, // V251a (A-281)
   { id: "layer.paste", ...all("layerMenu") },
   { id: "layer.pasteOver", ...all("layerMenu") },
   { id: "layer.pasteNew", ...all("layerMenu") },

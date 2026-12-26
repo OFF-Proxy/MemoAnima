@@ -638,7 +638,9 @@ function sourceSpans(d: number, s: number, from: number, to: number, zoomed: boo
  *  V179 (A-73): `zoom`・`center`（省略可）で「どこを切り取るか」を動かす。**省略＝倍率 1・中央（明示の既定値と 1 画素も同じ）**。
  *  倍率を上げたときは、拡大の軸（元画像の 1 画素が出力の 1 画素より大きい）が**最近傍＝にじまない**
  *  （面積平均のままだと、整数倍でない拡大で境目の画素が 2 色の平均になる）。倍率 1 は面積平均のまま
- *  （V182: 範囲は整数の割り算＝1:1・整数倍・整数分の 1 がぴったり入る。等倍でない拡大は境目が混ざる） */
+ *  （V182: 範囲は整数の割り算＝1:1・整数倍・整数分の 1 がぴったり入る。等倍でない拡大は境目が混ざる）
+ *  V251a (A-277): 出力の alpha は 0 か 255 だけ。範囲の alpha の平均が半分に満たなければ 0（色も 0）、
+ *  それ以外は 255 で、色は alpha の重みで平均する（全部不透明の範囲はただの平均＝前と同じ） */
 export function resizeToCanvas(
   img: SourceImage,
   fit: "cover" | "contain",
@@ -662,7 +664,8 @@ export function resizeToCanvas(
       let r = 0,
         g = 0,
         b = 0,
-        n = 0;
+        n = 0,
+        al = 0;
       const xA = xs[i];
       const xB = xs[i + 1];
       for (let sy = yA; sy <= yB; sy++)
@@ -671,8 +674,25 @@ export function resizeToCanvas(
           r += img.data[si];
           g += img.data[si + 1];
           b += img.data[si + 2];
+          al += img.data[si + 3];
           n++;
         }
+      // V251a (A-277): 透明を含む範囲。全部不透明（al === 255·n）なら下の平均がそのまま＝前と 1 バイトも同じ
+      if (al !== 255 * n) {
+        // 範囲の alpha の平均が半分（127.5）に満たなければ、置かない（alpha 0・色 0 のまま）
+        if (2 * al < 255 * n) continue;
+        // 色は alpha の重みで平均する（透明な画素の色を混ぜない）
+        r = g = b = 0;
+        for (let sy = yA; sy <= yB; sy++)
+          for (let sx = xA; sx <= xB; sx++) {
+            const si = (sy * img.w + sx) * 4;
+            const a = img.data[si + 3];
+            r += img.data[si] * a;
+            g += img.data[si + 1] * a;
+            b += img.data[si + 2] * a;
+          }
+        n = al;
+      }
       const oi = (oy * W + ox) * 4;
       out[oi] = r / n;
       out[oi + 1] = g / n;
@@ -920,9 +940,29 @@ export function lineartBinarize(
 
 // ---------------- Project 組み立て・合成 ----------------
 
+/** V251a (A-277): 変換結果のコマごとの「元が透明だった所」（1＝透明）。作品のデータには含まれない（保存形式は変えない）。
+ *  ［紙色を透過］がオフでも、ここには紙の色を置かない（コアの placeConvertedImage／placeConvertedFrames が読む） */
+const HOLES = new WeakMap<Frame, Uint8Array>();
+export function sourceHoles(frame: Frame): Uint8Array | null {
+  return HOLES.get(frame) ?? null;
+}
+
+/** 置いた所（枠の中）で alpha 0 の画素。contain の余白は元の絵でないので含めない。1 つも無ければ null */
+function holesOf(img: SourceImage, cv: SourceImage, o: ConvertOptions): Uint8Array | null {
+  const { dw, dh, dx0, dy0 } = canvasPlacement(img.w, img.h, o.fit, o.zoom, o.center);
+  let holes: Uint8Array | null = null;
+  for (let y = Math.max(0, dy0); y < Math.min(H, dy0 + dh); y++)
+    for (let x = Math.max(0, dx0); x < Math.min(W, dx0 + dw); x++) {
+      const i = y * W + x;
+      if (cv.data[i * 4 + 3] === 0) (holes ??= new Uint8Array(PIXELS))[i] = 1;
+    }
+  return holes;
+}
+
 /** 変換一式: 元画像群＋オプション → 素材集 Project（「背景」1レイヤー×ページ数） */
 export function convertToProject(images: SourceImage[], o: ConvertOptions): Project {
   const canvases = images.map((img) => prepareCanvas(img, o));
+  const holes = images.map((img, k) => holesOf(img, canvases[k], o));
   const p = newProject(o.title || imageProjectTitle());
   p.layerDefs = [{ id: "L1", name: imageLayerName(), visible: true, opacity: 1 }];
   p.nextLayerId = 2;
@@ -940,8 +980,8 @@ export function convertToProject(images: SourceImage[], o: ConvertOptions): Proj
   if (o.mode === "color") {
     p.colorMode = "fullcolor";
     const pal = resolvePalette(canvases, o);
-    for (const cv of canvases) {
-      const indices = quantizeFrame(cv, pal, o.dither);
+    for (let k = 0; k < canvases.length; k++) {
+      const indices = quantizeFrame(canvases[k], pal, o.dither);
       // 色解決 → バッファ取得の順（昇格でバッファ幅が変わるため）
       const colorIdx = pal.map((c) => ensureColor(p, rgbToHex(c[0], c[1], c[2])));
       const frame: Frame = { paper: paperIdx, layers: {} };
@@ -951,13 +991,14 @@ export function convertToProject(images: SourceImage[], o: ConvertOptions): Proj
         buf[i] = q < 0 ? 0 : colorIdx[q];
       }
       frame.layers["L1"] = buf;
+      if (holes[k]) HOLES.set(frame, holes[k]!);
       p.frames.push(frame);
     }
   } else {
     p.colorMode = "palette";
     const inkIdx = ensureColor(p, o.ink);
-    for (const cv of canvases) {
-      const gray = toGray(cv);
+    for (let k = 0; k < canvases.length; k++) {
+      const gray = toGray(canvases[k]);
       const bin =
         o.mode === "tone"
           ? toneBinarize(gray, o.threshold, o.ditherAmt, o.dither === "none" ? "fs" : o.dither, o.invert)
@@ -966,6 +1007,7 @@ export function convertToProject(images: SourceImage[], o: ConvertOptions): Proj
       const buf = allocIndexBuf(p);
       for (let i = 0; i < PIXELS; i++) buf[i] = bin[i] === true ? inkIdx : 0;
       frame.layers["L1"] = buf;
+      if (holes[k]) HOLES.set(frame, holes[k]!);
       p.frames.push(frame);
     }
   }

@@ -5,6 +5,7 @@
 // ★JS が Rust へ渡すのは、名札とライブラリの作品の名前だけ（パスを持たない＝IO25）。どこにも送らない（IO17）。
 // ★記録に作品名・パス・中身を書かない（W-10）。種類・数・断りの値だけ。
 // ★同時に 1 つ（ioLock）。2 つ目は「ほかの出し入れが終わるまで」を出して始めない（§3-3 の 4）。
+import { resetSharedAudio } from "../ios/audioSession";
 import { invoke } from "@tauri-apps/api/core";
 import "../io.css";
 import { t } from "../../i18n";
@@ -22,12 +23,13 @@ import { projectSource, withRange } from "../../editor/frameSource";
 import { frameToImageBlob } from "../../editor/render";
 import { renderExportMix } from "../../editor/audio";
 import { wakeFrame } from "../../editor/sleep";
+import { loggedIo } from "../settings/diag";
 import { FPS_TABLE, type Project } from "../../editor/model";
 
 let ioCache: IoPort | null = null;
 /** 出し入れの口（1 つだけ） */
 export function io(): IoPort {
-  if (!ioCache) ioCache = mobileIo(invoke);
+  if (!ioCache) ioCache = loggedIo(mobileIo(invoke)); // ★V245w: 始めと結果を記録に
   return ioCache;
 }
 
@@ -121,7 +123,12 @@ async function handOver(tag: string, title: string): Promise<void> {
     },
   });
   if (r.value === "close") return;
-  const res = r.value === "share" ? await io().share(tag, anchor) : await io().saveAs(tag);
+  let res;
+  try {
+    res = r.value === "share" ? await io().share(tag, anchor) : await io().saveAs(tag);
+  } finally {
+    resetSharedAudio("picker"); // ★V245v (A-267): 共有・保存の画面から戻った
+  }
   if (res === "failed") toast(mt("mb.io.failed.msg"));
   else if (res === "saved") toast(mt("mb.io.saved.msg"));
 }
@@ -268,6 +275,8 @@ export async function importFlow(ctx: ImportCtx): Promise<void> {
     ctx.log(`[V231] io pick refused ${e instanceof IoRefusal ? e.code : "error"}`);
     toast(refusalText(e));
     return;
+  } finally {
+    resetSharedAudio("picker"); // ★V245v (A-267): 選ぶ画面から戻った
   }
   await chooseAndImport(ctx, items, release);
 }

@@ -79,7 +79,9 @@ export interface NarrowGeometry {
   backX: number;
   hideX: number;
   saveX: number;
+  /** ★V245g (D-M3-45): ［その他］はツールの箱の 2 段目の右端（左端の x と上端の y） */
   moreX: number;
+  moreY: number;
   /** 絵の場所（ツールを出しているとき・隠したとき） */
   area: PhoneArea;
   areaHidden: PhoneArea;
@@ -127,15 +129,19 @@ export function narrowGeometry(w: number, h: number, safe: Safe): NarrowGeometry
   // シートの上端は全体の絵の箱の下 12。高さが下限に足りない端末では、絵に重ねて下限まで上げる（上の段の下 8 より上には出さない）
   const sheetTop = Math.max(fullTop, Math.min(pic.y + pic.h + N.sheetGap, h - N.sheetMinH));
   const popW = Math.min(N.popW, w - 2 * N.popGap);
-  const moreX = w - N.topSide - PH_BTN;
-  const hideX = moreX - 2 * PH_BTN;
+  const saveX = w - N.topSide - PH_BTN;
+  const hideX = saveX - PH_BTN;
+  // ツールの箱は線 2・余白 3・1 段目 48・2 段目 48（中の札は 44 を真ん中に）
+  const moreX = box.x + box.w - 5 - PH_BTN;
+  const moreY = box.y + 5 + 48 + 2;
   return {
     topY,
     topBottom,
     backX: N.topSide,
     hideX,
-    saveX: moreX - PH_BTN,
+    saveX,
     moreX,
+    moreY,
     area,
     areaHidden: narrowArea(w, h, safe, true),
     fit: phoneFitScale(area, 0),
@@ -147,7 +153,8 @@ export function narrowGeometry(w: number, h: number, safe: Safe): NarrowGeometry
     sheet: { x: 0, y: sheetTop, w, h: h - sheetTop },
     sheetFull: { x: 0, y: fullTop, w, h: h - fullTop },
     pop: { x: (w - popW) / 2, w: popW, bottom: box.y - N.popGap },
-    show: { x: hideX, y: topY, w: PH_BTN, h: PH_BTN },
+    // ★V245g: 上の段の札は、段の高さ 44 の内側（線 2 を引いた 42）の真ん中に置かれて 1 上へ出る（安全域の下 −1）。丸い［表示］も同じ高さにする（前は 1 下にずれていた）
+    show: { x: hideX, y: topY - 1, w: PH_BTN, h: PH_BTN },
     toastTop: topBottom + N.toastGap,
   };
 }
@@ -164,6 +171,36 @@ export function narrowFits(w: number, h: number, safe: Safe = NO_SAFE): boolean 
 export type SheetMode = "half" | "full";
 export const SHEET_PULL = 40;
 export const SHEET_PULL_CLOSE = 120;
+/**
+ * ★V245j (D-M3-48): ツールの並び（横に送れる入れ物）の端の薄さ。続きが隠れている側だけを薄くする（入りきる幅ではどちらも薄くしない）。
+ * sl＝今送っている量・sw＝並び全体の幅（scrollWidth）・cw＝見えている幅（clientWidth）。1px までの食い違いは端とみなす
+ */
+export const PH_FADE_W = 20;
+export function phFades(sl: number, sw: number, cw: number): { left: boolean; right: boolean } {
+  const max = sw - cw;
+  if (max <= 1) return { left: false, right: false };
+  return { left: sl > 1, right: sl < max - 1 };
+}
+/**
+ * 選んでいるツール（並びの中の左端 elL・右端 elR）を、薄くした所にかからない所まで送るときの、送る量。
+ * 端まで送れるなら端まで（そこは薄くしない）。薄くする側の端は PH_FADE_W だけ余白を取る。入りきる幅では 0
+ */
+export function phRevealScroll(sl: number, sw: number, cw: number, elL: number, elR: number): number {
+  const max = Math.max(0, sw - cw);
+  if (max <= 1) return 0;
+  let v = Math.min(max, Math.max(0, sl));
+  for (let i = 0; i < 3; i++) {
+    const leftFade = v > 1 ? PH_FADE_W : 0;
+    const rightFade = v < max - 1 ? PH_FADE_W : 0;
+    if (elL < v + leftFade) v = Math.max(0, elL - PH_FADE_W);
+    else if (elR > v + cw - rightFade) v = Math.min(max, elR + PH_FADE_W - cw);
+    else break;
+    if (v <= PH_FADE_W) v = 0; // 左の端の近くは端まで送る（左に隠れた物が無ければ薄くしない）
+    if (v >= max - PH_FADE_W) v = max;
+  }
+  return Math.round(v);
+}
+
 export function sheetRelease(mode: SheetMode, dy: number): SheetMode | "close" {
   if (mode === "half") {
     if (dy <= -SHEET_PULL) return "full";
@@ -235,9 +272,9 @@ export interface LowGeometry {
   /** 全体の絵の箱（縁 4 を含む） */
   pic: Rect;
   /** 上のツールバーの部品の左端（count が null＝幅が足りないので数の字を出さない） */
-  topX: { back: number; layer: number; onion: number; play: number; count: number | null; film: number; filmW: number; add: number; save: number; more: number };
+  topX: { back: number; layer: number; onion: number; play: number; count: number | null; film: number; filmW: number; add: number; save: number };
   /** 下のツールバーの部品の左端（tools はツールの並びの入れ物・toolsW がその幅） */
-  bottomX: { undo: number; redo: number; tools: number; toolsW: number; color: number; size: number; hide: number };
+  bottomX: { undo: number; redo: number; tools: number; toolsW: number; color: number; size: number; more: number; hide: number };
   /** ★V241k (D-M3-41・A-208): 下のツールバーの部品を下げる量（ツールバーの見えている高さ＝40＋下の安全域の真ん中に置く＝安全域の半分）。
    *  絵の場所と下のツールバーの上端は変えない。下の安全域が 0 の端末は 0（今のまま） */
   bottomShift: number;
@@ -281,14 +318,13 @@ export function lowGeometry(w: number, h: number, safe: Safe, opts: LowOptions =
   const barTop = area.y + area.h;
   const top: Rect = { x: 0, y: 0, w, h: L.barH };
   const bottom: Rect = { x: 0, y: barTop, w, h: h - barTop };
-  // 上のツールバー: 戻る・レイヤー・透かす｜再生・数・コマの帯・コマを足す｜保存・その他
+  // 上のツールバー: 戻る・レイヤー・透かす｜再生・数・コマの帯・コマを足す｜保存
   const layerW = opts.layerW ?? L.layerW;
   const back = L.side;
   const layer = back + PH_BTN + L.gap;
   const onion = layer + layerW + L.gap;
   const play = onion + PH_BTN + L.sep;
-  const more = w - L.side - PH_BTN;
-  const save = more - PH_BTN;
+  const save = w - L.side - PH_BTN;
   const add = save - L.sep - PH_BTN;
   const filmEnd = add - L.gap;
   // 数の字を出すとコマが 2 つ見えなくなる幅では、数の字を出さない
@@ -296,15 +332,20 @@ export function lowGeometry(w: number, h: number, safe: Safe, opts: LowOptions =
   const film = play + PH_BTN + (withCount ? L.countW : 0);
   // 下のツールバー: 取り消し・やり直し｜ツール 8 つ｜色・太さ｜ツールを隠す（利き手が左なら隠すが左端）
   const inner = w - 2 * L.side;
-  const fixed = 2 * PH_BTN + 2 * PH_BTN + PH_BTN;
+  const fixed = 2 * PH_BTN + 2 * PH_BTN + 2 * PH_BTN; // 取り消し・やり直し／色・太さ／その他・ツールを隠す
   const toolsW = Math.max(PH_BTN, Math.min(L.toolsW, inner - fixed - 3 * L.clusterMinGap));
   const g = Math.max(L.clusterMinGap, (inner - fixed - toolsW) / 3);
   let x = L.side;
   let hide: number;
+  let more: number;
   if (handLeft) {
     hide = x;
-    x += PH_BTN + g;
-  } else hide = w - L.side - PH_BTN;
+    more = x + PH_BTN;
+    x += 2 * PH_BTN + g;
+  } else {
+    hide = w - L.side - PH_BTN;
+    more = hide - PH_BTN;
+  }
   const undo = x;
   const redo = undo + PH_BTN;
   const tools = redo + PH_BTN + g;
@@ -340,8 +381,8 @@ export function lowGeometry(w: number, h: number, safe: Safe, opts: LowOptions =
     fit,
     fitHidden,
     pic: fitPic(area),
-    topX: { back, layer, onion, play, count: withCount ? play + PH_BTN : null, film, filmW: Math.max(0, filmEnd - film), add, save, more },
-    bottomX: { undo, redo, tools, toolsW, color, size, hide },
+    topX: { back, layer, onion, play, count: withCount ? play + PH_BTN : null, film, filmW: Math.max(0, filmEnd - film), add, save },
+    bottomX: { undo, redo, tools, toolsW, color, size, more, hide },
     panel,
     panelHidden,
     fitDxPanel,
@@ -350,7 +391,7 @@ export function lowGeometry(w: number, h: number, safe: Safe, opts: LowOptions =
     map: { x: w - inset("right", mapY, hudBottom) - PHONE_MAP.w, y: mapY, w: PHONE_MAP.w, h: PHONE_MAP.h },
     bottomShift: safe.bottom / 2,
     // ★V241k (D-M3-41): ［ツールを表示］も、下のツールバーの部品と同じ高さ（見えている高さの真ん中）
-    show: { x: hide, y: barTop + (L.barH - L.btnH) / 2 + safe.bottom / 2, w: PH_BTN, h: L.btnH },
+    show: { x: hide, y: barTop + (L.barH - L.btnH) / 2 + safe.bottom / 2 + 1, w: PH_BTN, h: L.btnH }, // ★V245g: ［ツールを隠す］と同じ高さ（前は 1 上にずれていた）
     popBottom: barTop - L.popGap,
     toastTop: L.barH + L.toastGap,
     toastTopHidden: L.toastGap,

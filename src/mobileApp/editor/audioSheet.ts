@@ -19,7 +19,7 @@ import { ioLock } from "../../mobile/io/ioLock";
 import { IoRefusal } from "../../mobile/ioPort";
 import { bgmPlaybackRate, decodeAudio, ensureAudioRunning, getAudioCtx } from "../../editor/audio";
 import { FPS_TABLE, type SeTrack } from "../../editor/model";
-import { playbackSession, onAudioReset } from "../ios/audioSession";
+import { playbackSession, onAudioReset, resetSharedAudio } from "../ios/audioSession";
 import { AudioSheetModel, audioGate, type AudioCore, type AudioPicked } from "./audioModel";
 
 /** シートが描く画面に頼むこと（コアの口＋音を鳴らす・止める・効果音の組み直しの知らせ） */
@@ -86,7 +86,13 @@ export async function pickAudio(log: (line: string) => void): Promise<{ picked: 
   let picked: AudioPicked | null = null;
   let tags: string[] = [];
   try {
-    const items = dropTooBig(await port.pick("audio", false));
+    let got;
+    try {
+      got = await port.pick("audio", false);
+    } finally {
+      resetSharedAudio("picker"); // ★V245v (A-267): 選ぶ画面から戻った（このあとの［試す］は新しい AudioContext で鳴る）
+    }
+    const items = dropTooBig(got);
     tags = items.map((i) => i.tag);
     const it = items[0];
     if (!it) return null;

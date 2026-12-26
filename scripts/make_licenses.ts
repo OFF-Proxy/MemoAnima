@@ -95,6 +95,23 @@ if (ffmpegCoreVer !== FFMPEG_SOURCE_BUNDLE.coreVersion) {
   process.exit(1);
 }
 
+/** V244s: npm の包みに LICENSE が無い物の許諾の文は、上流（GitHub）の LICENSE.txt を scripts/licenses/<包みの名前>.txt に置いて読む
+ *  （MIT は著作権の行も一緒に載せる約束で、「標準の本文を参照」だけでは足りない。ビルドのときにネットワークへ行かない）。
+ *  WASM に一緒に組まれている別の著作物があるときは、その許諾の文も続けて載せる。 */
+const UPSTREAM_LICENSES: Record<string, { file: string; also?: { label: string; file: string }[] }> = {
+  "signalsmith-stretch": {
+    file: "signalsmith-stretch",
+    also: [{ label: "Signalsmith Linear（SignalsmithStretch.mjs の WASM に一緒に組まれている FFT などの部品）", file: "signalsmith-linear" }],
+  },
+};
+function readUpstreamLicense(name: string): string | null {
+  const ent = UPSTREAM_LICENSES[name];
+  if (!ent) return null;
+  const parts = [readBundledLicense(ent.file)];
+  for (const a of ent.also ?? []) parts.push(`--- ${a.label} ---\n${readBundledLicense(a.file)}`);
+  return parts.join("\n\n");
+}
+
 function readLicenseText(dir: string): string | null {
   if (!fs.existsSync(dir)) return null;
   const cand = fs
@@ -240,7 +257,7 @@ for (const { name, version, dir } of deps) {
   }
   const lic = meta.license ?? "（package.json に記載なし）";
   const ver = meta.version ?? version;
-  const text = readLicenseText(dir);
+  const text = readLicenseText(dir) ?? readUpstreamLicense(name);
   sections.push(
     `---------------------------------------------------------------------
 ${name} v${ver} — ライセンス: ${lic}

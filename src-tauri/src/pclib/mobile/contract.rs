@@ -13,7 +13,7 @@ mod tests {
     use crate::pclib::mobile::find::{self, FindArgs, FoundWork};
     use crate::pclib::mobile::fingerprint::Fingerprint;
     use crate::pclib::mobile::init::{self as init_mod, LibraryInit, LibraryInitArgs};
-    use crate::pclib::mobile::applog::LogAppendArgs;
+    use crate::pclib::mobile::applog::{LogAppendArgs, LogExportArgs};
     use crate::pclib::mobile::settings::SettingsMergeArgs;
     use crate::pclib::mobile::names;
     // V229
@@ -117,6 +117,7 @@ mod tests {
                     // V220: 設定とログの口
                     "SettingsMergeArgs" => rt::<SettingsMergeArgs>(sample),
                     "LogAppendArgs" => rt::<LogAppendArgs>(sample),
+                    "LogExportArgs" => rt::<LogExportArgs>(sample),
                     // V224: ライブラリの命令
                     "AlbumArgs" => rt::<AlbumArgs>(sample),
                     "ThumbWriteArgs" => rt::<ThumbWriteArgs>(sample),
@@ -196,6 +197,7 @@ mod tests {
                     "LibraryInitArgs" => rt::<LibraryInitArgs>(&bad).is_ok(),
                     "SettingsMergeArgs" => rt::<SettingsMergeArgs>(&bad).is_ok(),
                     "LogAppendArgs" => rt::<LogAppendArgs>(&bad).is_ok(),
+                    "LogExportArgs" => rt::<LogExportArgs>(&bad).is_ok(),
                     "AlbumArgs" => rt::<AlbumArgs>(&bad).is_ok(),
                     "ThumbWriteArgs" => rt::<ThumbWriteArgs>(&bad).is_ok(),
                     "IoCleanupArgs" => rt::<IoCleanupArgs>(&bad).is_ok(),

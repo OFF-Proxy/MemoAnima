@@ -15,11 +15,12 @@
         var nav = w.navigator || {};
         var ua = String(nav.userAgent || "");
         if (!/Android/.test(ua)) return;
+        /* V246h: 通信を止める機能の無い WebView では、ネイティブが window.__mbNetMissing を足す（版の番号に関係なく同じ文を出す） */
+        var missing = !!w.__mbNetMissing;
         var m = /Chrome\/(\d+)\./.exec(ua);
-        if (!m) return;
-        var v = parseInt(m[1], 10);
-        if (!(v > 0) || v >= MIN) return;
-        w.__MB_OLD_WEBVIEW__ = v;
+        var v = m ? parseInt(m[1], 10) : 0;
+        if (!missing && (!(v > 0) || v >= MIN)) return;
+        w.__MB_OLD_WEBVIEW__ = v > 0 ? v : -1;
         var T = {
           ja: ["Android System WebViewの更新が必要です", "この端末のAndroid System WebViewが古いため、メモアニマを開けません。Google Playで『Android System WebView』を更新してから、もう一度開いてください。これまでの作品はそのまま残っています。"],
           en: ["Android System WebView needs an update", "MemoAnima can't open because Android System WebView on this device is out of date. Update “Android System WebView” in Google Play, then open the app again. Your existing works are still here."],

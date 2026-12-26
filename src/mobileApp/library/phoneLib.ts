@@ -113,6 +113,8 @@ export interface PhoneLibLayout {
   /** 一覧の箱（狭＝アルバムの段から下・低＝右の一覧）と、その中の段 */
   shelf: PRect;
   row1: PRect | null;
+  /** ★V245c: 低でギャラリーが使えるとき、2 段目（［ギャラリー］……［設定］）。それ以外は null */
+  row2?: PRect | null;
   albumBar: PRect;
   grid: PRect;
 }
@@ -169,7 +171,7 @@ export function phoneNarrowLayout(w: number, h: number, safe: PSafe): PhoneLibLa
 }
 
 /** 低（スマホ横）のライブラリの置き方。camera＝カメラ（切り欠き）の側（view/screen.ts の cameraSide）。入らなければ null（案内） */
-export function phoneLowLayout(w: number, h: number, safe: PSafe, camera: PCamera): PhoneLibLayout | null {
+export function phoneLowLayout(w: number, h: number, safe: PSafe, camera: PCamera, gallery: boolean = false): PhoneLibLayout | null {
   const P = PLIB;
   const s = safeOf(safe);
   if (!(w >= 480) || !(h >= 180)) return null;
@@ -197,7 +199,9 @@ export function phoneLowLayout(w: number, h: number, safe: PSafe, camera: PCamer
   const innerX = listX + P.listLine + P.listPadL;
   const innerW = w - padR - innerX;
   const row1 = r(innerX, P.listPadT, innerW, P.listRow);
-  const albumBar = r(innerX, row1.y + row1.h, innerW, P.listRow);
+  // ★V245c (REQ v0.18 §7-1): ギャラリーが使える形は 3 段（1 段目 新規メモ・取り込む／2 段目 ギャラリー……設定／3 段目 検索・アルバム・並び順）。使えない形は今の 2 段のまま
+  const row2 = gallery ? r(innerX, row1.y + row1.h, innerW, P.listRow) : null;
+  const albumBar = r(innerX, (row2 ?? row1).y + (row2 ?? row1).h, innerW, P.listRow);
   const gridY = albumBar.y + albumBar.h + P.listGridGap;
   const grid = r(innerX, gridY, innerW, h - gridY);
   return {
@@ -222,6 +226,7 @@ export function phoneLowLayout(w: number, h: number, safe: PSafe, camera: PCamer
     bigPlay,
     shelf: r(listX, 0, w - listX, h),
     row1,
+    ...(row2 ? { row2 } : {}),
     albumBar,
     grid,
   };
@@ -378,10 +383,18 @@ export interface TopWidths {
   newShort: number;
   imp: number;
   gear: number;
+  /** ★V245 (E-2): ［ギャラリー］の幅（名前を出した形・印だけの形）。無いとき（ギャラリーを出さない）は 0 または省く。
+   *  名前を出すのが先で、短い名前にしても入らない幅でだけ印だけ（galMark）にする */
+  gal?: number;
+  galMark?: number;
+  /** ★V245b (部A): 札の左右の余白を詰めた（11→8）ときの幅。［新規メモ］は短い名前の幅。あれば、短い名前でも入らないとき、印だけにする前にこれを試す */
+  tight?: { newShort: number; imp: number; gal: number; galMark: number };
+  /** ★V245c: 印だけの段を使わない（横の［ギャラリー］は印だけにしない） */
+  noMark?: boolean;
   /** 部品のあいだ */
   gap: number;
 }
-export type TopNameStep = "full" | "noAppName" | "short";
+export type TopNameStep = "full" | "noAppName" | "short" | "tight" | "galMark";
 
 /** その形で段に要る幅。並びは「（印）（名前）・伸びる空き・新規メモ・取り込む・設定」（低は「新規メモ・取り込む・伸びる空き・設定」）で、
  *  伸びる空き（幅 0 まで縮む）も 1 つの部品として、隣との間を取る */
@@ -389,7 +402,13 @@ export function topNeed(w: TopWidths, step: TopNameStep): number {
   const mark = w.mark > 0;
   const name = step === "full" && w.appName > 0;
   const parts = (mark ? 1 : 0) + (name ? 1 : 0) + 4;
-  return (mark ? w.mark : 0) + (name ? w.appName : 0) + (step === "short" ? w.newShort : w.newFull) + w.imp + w.gear + w.gap * (parts - 1);
+  // ★V245: ［ギャラリー］があれば、その幅と、隣との間がもう 1 つ。★V245b: 余白を詰めた段（tight・galMark）は詰めた幅で数える
+  const T = (step === "tight" || step === "galMark") && w.tight ? w.tight : null;
+  const gal = step === "galMark" ? (T ? T.galMark : (w.galMark ?? 0)) : step === "tight" ? (T ? T.gal : (w.gal ?? 0)) : (w.gal ?? 0);
+  const galGap = gal > 0 ? w.gap : 0;
+  const newW = step === "short" || step === "tight" || step === "galMark" ? (T ? T.newShort : w.newShort) : w.newFull;
+  const impW = T ? T.imp : w.imp;
+  return (mark ? w.mark : 0) + (name ? w.appName : 0) + newW + impW + w.gear + gal + galGap + w.gap * (parts - 1);
 }
 
 /** 1 段に入る形を選ぶ。avail＝段の内側の幅 */
@@ -397,6 +416,12 @@ export function topNameStep(avail: number, w: TopWidths): TopNameStep {
   if (topNeed(w, "full") <= avail) return "full";
   // アプリの名前の無い置き方（低の 1 段目）では、外すものが無いので短い名前へ
   if (w.appName > 0 && topNeed(w, "noAppName") <= avail) return "noAppName";
+  // ★V245 (E-2): 短い名前でも入らない幅でだけ、［ギャラリー］を印だけに（印だけにしてよいのは設定・検索・並び順・⋯ と、この幅）
+  if (topNeed(w, "short") > avail) {
+    // ★V245b (部A): 印だけにする前に、札の左右の余白を詰めて（11→8）名前を残せるか。★V245c: ギャラリーが無くても、tight を渡されたら使う（横の 1 段目をはみ出させない）
+    if (w.tight && topNeed(w, "tight") <= avail) return "tight";
+    if ((w.gal ?? 0) > 0 && !w.noMark) return "galMark";
+  }
   return "short";
 }
 

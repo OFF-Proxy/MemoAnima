@@ -280,6 +280,7 @@ export const COMMANDS = [
   },
   // ---- M11-15: レイヤーのコピー＆ペースト（コマ1枚ぶん・レイヤー専用の控え） ----
   { id: "layer.copy", labelKey: "keys.cmd.layerCopy.label", group: "edit", noteKey: "keys.cmd.layerCopy.hint" },
+  { id: "layer.cut", labelKey: "keys.cmd.layerCut.label", group: "edit", noteKey: "keys.cmd.layerCut.hint" }, // V251a (A-281): 既定のキーは無い
   { id: "layer.paste", labelKey: "keys.cmd.layerPaste.label", group: "edit", noteKey: "keys.cmd.layerPaste.hint" },
   { id: "layer.pasteOver", labelKey: "keys.cmd.layerPasteOver.label", group: "edit", noteKey: "keys.cmd.layerPasteOver.hint" }, // V203 (A-109): 重ね貼り
   { id: "layer.pasteNew", labelKey: "keys.cmd.layerPasteNew.label", group: "edit" },

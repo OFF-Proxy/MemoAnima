@@ -13,7 +13,7 @@
 //   ［適用］: core.applyBgmTrack(bgmWorkTrack(w))
 //
 // ★作業コピーは**その場で書き換える**（パネルの中の手続きが同じ 1 つの w を持ち回る＝前と同じ形）。
-import type { BgmTrack } from "../model";
+import { normPitch, type BgmTrack } from "../model";
 
 /** 曲の作業コピー（パネルを開いている間だけ。やめたら捨てる） */
 export interface BgmWork {
@@ -32,6 +32,8 @@ export interface BgmWork {
   syncMode: BgmTrack["syncMode"];
   /** 付けた時点の速度の段（速度連動の基準） */
   baseSpeedIndex: number;
+  /** V244s: 声の高さ（半音・整数・−12〜+12・0＝高さ無し）。ファイルで差し替えても残す（音量と同じ扱い） */
+  pitch: number;
   /** 消すを押した（［適用］で曲を外す） */
   deleted: boolean;
 }
@@ -49,12 +51,13 @@ export function bgmWorkFrom(orig: BgmTrack | null, speedIndex: number): BgmWork 
     trimEndMs: (orig?.trimEndMs ?? null) as number | null,
     syncMode: (orig?.syncMode ?? "audioToAnim") as BgmTrack["syncMode"],
     baseSpeedIndex: orig?.baseSpeedIndex ?? speedIndex,
+    pitch: normPitch(orig?.pitch) ?? 0,
     deleted: false,
   };
 }
 
 /** ファイルを選んで差し替えた: 名前・mime・外から付けた曲・トリムを外す・基準の速度は今の速度（M5-1: 付けた時点の速度が連動の基準）。
- *  ミュート・音量・長さ合わせはそのまま */
+ *  ミュート・音量・長さ合わせ・声の高さ（V244s）はそのまま */
 export function bgmWorkReplace(w: BgmWork, picked: { bytes: Uint8Array; mime: string; name: string }, speedIndex: number): void {
   w.bytes = picked.bytes;
   w.mime = picked.mime;
@@ -64,6 +67,12 @@ export function bgmWorkReplace(w: BgmWork, picked: { bytes: Uint8Array; mime: st
   w.trimStartMs = 0;
   w.trimEndMs = null;
   w.baseSpeedIndex = speedIndex;
+}
+
+/** V244s: 声の高さを入れる（半音）。−12〜+12 の整数で 0 でないものだけ通す（ほかは 0＝高さ無し）。入れた値（0 を含む）を返す */
+export function bgmWorkSetPitch(w: BgmWork, semitones: unknown): number {
+  w.pitch = normPitch(semitones) ?? 0;
+  return w.pitch;
 }
 
 /** 消すを押した（［適用］で曲を外す） */
@@ -121,18 +130,21 @@ export function bgmSeekTrimStart(w: BgmWork, dSec: number, durSec: number): numb
 
 /** ［適用］: 作業コピーから作品に書き戻す曲を組む（消した・無いなら null）。キーの並びは保存のバイトに効く＝変えない */
 export function bgmWorkTrack(w: BgmWork): BgmTrack | null {
-  return w.deleted || !w.bytes
-    ? null
-    : {
-        source: w.source,
-        mime: w.mime,
-        data: w.bytes,
-        muted: w.muted,
-        volume: w.volume,
-        trimStartMs: w.trimStartMs,
-        trimEndMs: w.trimEndMs,
-        syncMode: w.syncMode,
-        baseSpeedIndex: w.baseSpeedIndex,
-        name: w.name,
-      };
+  if (w.deleted || !w.bytes) return null;
+  const track: BgmTrack = {
+    source: w.source,
+    mime: w.mime,
+    data: w.bytes,
+    muted: w.muted,
+    volume: w.volume,
+    trimStartMs: w.trimStartMs,
+    trimEndMs: w.trimEndMs,
+    syncMode: w.syncMode,
+    baseSpeedIndex: w.baseSpeedIndex,
+    name: w.name,
+  };
+  // V244s: 声の高さは 0 でないときだけ、今のキーの並びの最後に（0・無いは鍵を持たない）
+  const pitch = normPitch(w.pitch);
+  if (pitch !== undefined) track.pitch = pitch;
+  return track;
 }

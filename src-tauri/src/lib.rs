@@ -15,9 +15,13 @@
 
 pub mod library;
 pub mod pclib;
+#[cfg(feature = "sync-dev")] mod sync;
 // V193 (A-95): Discord にプレイ状況を表示する。**デスクトップだけ**（モバイルには入れない）
 #[cfg(desktop)]
 mod discord;
+// ★V244b (A-226): トーンとペンの種類の一覧を出す別ウィンドウ（デスクトップだけ）
+#[cfg(desktop)]
+mod kindwin;
 // V211 (M-1b): モバイル（iOS）の入口と登録の表。デスクトップの run() と登録の表は下のまま
 #[cfg(mobile)]
 mod mobile_app;
@@ -1178,8 +1182,18 @@ pub fn run() {
             dir_exists,
             append_log,
             discord_presence_set,
-            restart_after_update
+            restart_after_update,
+            kindwin::kind_window_open,
+            kindwin::kind_window_close,
+            kindwin::kind_window_title,
+            kindwin::kind_window_focus_main
         ])
+        // ★V244b (A-226): メモアニマの窓が消えたら、トーンとペンの種類の別ウィンドウも消す（見るだけ・ほかの窓の出来事には触らない）
+        .on_window_event(|window, event| {
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                kindwin::on_main_destroyed(window.app_handle());
+            }
+        })
         .build(tauri::generate_context!())
         .expect("error while running tauri application");
     // V193 (A-95): `.run(generate_context!())` を `.build(…)` ＋ `.run(|…|)` に分けただけ。

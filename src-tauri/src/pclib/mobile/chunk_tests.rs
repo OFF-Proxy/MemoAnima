@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use super::chunks::{self, b64_decode, b64_encode, Kind, CHUNK_DIR, CHUNK_MAX};
-use super::commands::{self, ChunkBeginArgs, ChunkPutArgs, DownloadArgs, ReadBeginArgs, ReadSliceArgs, UploadArgs, WorkArgs};
+use super::commands::{self, ChunkBeginArgs, ChunkPutArgs, DownloadArgs, OpenExternalArgs, ReadBeginArgs, ReadSliceArgs, UploadArgs, WorkArgs};
 use super::fingerprint::Fingerprint;
 use super::save::NoHooks;
 use super::{code, port_body_for_test, Dirs, Refusal};
@@ -360,6 +360,7 @@ fn android_commands_match_contract_and_registration() {
             "ReadBeginArgs" => serde_json::from_value::<ReadBeginArgs>(a).is_ok(),
             "ReadSliceArgs" => serde_json::from_value::<ReadSliceArgs>(a).is_ok(),
             "DownloadArgs" => serde_json::from_value::<DownloadArgs>(a).is_ok(),
+            "OpenExternalArgs" => serde_json::from_value::<OpenExternalArgs>(a).is_ok(),
             // V224: 引数の無い命令（mobile_move_task_to_back）
             "None" => a.is_null(),
             other => panic!("知らない型 {other}"),

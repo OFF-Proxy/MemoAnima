@@ -189,3 +189,34 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* V245y: 画像の取り込む範囲を指で調整する（imageCrop.ts）。プレビューの上の指は箱を送らない */
+.mb-io-preview.mb-io-crop {
+  touch-action: none;
+}
+.mb-io-crop-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mb-io-crop-zoom,
+.mb-io-crop-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 44px;
+}
+.mb-io-crop-zoom .mb-range,
+.mb-io-crop-foot .mb-io-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.mb-io-crop-zoom .mb-range-num {
+  min-width: 48px;
+  text-align: right;
+}
+#mb-layer .mb-io-sheet .mb-io-crop-foot .mb-dlg-btn {
+  flex: 0 0 auto;
+  width: auto;
+}

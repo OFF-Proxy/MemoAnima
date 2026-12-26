@@ -14,8 +14,11 @@
 //  画面の解像度の層（選択の点線・変形の取っ手・四隅・ピクセル格子・ホバーの輪・予測の線。大きさは画面＝見えている範囲）。
 // ★色は CSS の変数だけ。例外は要件書が値を決めたもの: ピクセル格子 `rgba(128, 128, 128, 0.28)`（UI §4-1）と、作品の絵の上の下書きの色
 //  （PC と同じ値＝配色で変えない。PC の V158 C-2 の判断）。v221 [U] が名指しで数える。
+import { galleryAvailable, postFromEditor } from "../gallery/galleryScreen";
 import { EditorCore, PEN_SIZES, type CoreCallbacks, type Tool, type XformHitSizes, type BackgroundMark } from "../../editor/core/editorCore";
-import { W, H, FPS_TABLE, type PenTexture } from "../../editor/model";
+import { W, H, FPS_TABLE, UGO_COLORS, UGO3D_BLUE, ancestorLocked, clipBaseMap, effectiveLayerStates, type LayerDef, type LayerFolder, type PenTexture } from "../../editor/model";
+import { customToneKey } from "../../editor/customTone";
+import { customChipColor } from "../../editor/kindShared";
 import { compositeFrame, presentToCanvas } from "../../editor/render";
 import { selectionOutline, type SelOutline } from "../../editor/selOutline";
 import { frameHasAsleep, wakeFrame, sleepFrame } from "../../editor/sleep";
@@ -31,7 +34,7 @@ import { KeyboardHandler, MOBILE_COMMANDS, type KeyEventLike } from "../input/ke
 import { WheelGesture } from "../view/wheel";
 import { screenSize, setScreenOverride, realScreenWidth, safeInsets, cameraSide, type SafeInsets } from "../view/screen";
 import { installPencilTap, pencilTapDo, pencilTapAttached } from "../ios/pencilTap";
-import { playbackSession, onAudioReset, nowPlaying } from "../ios/audioSession";
+import { playbackSession, onAudioReset, nowPlaying, watchPlayback } from "../ios/audioSession";
 import type { CommandId, Preset } from "../../keymap";
 import { primaryMod } from "../../platform";
 import { dialogOpen } from "../ui/dialogs";
@@ -40,8 +43,8 @@ import type { MobileIconId } from "../../mobile/icons";
 import { InputRouter, defaultInputSettings, type InputSettings, type RouterSink, type RouterView, type GestureUpdate, type HitKind } from "../input/router";
 import type { StrokeSample } from "../../editor/core/editorCore";
 import { categoryOf, liveScale, clampToEdges, viewGeo, settleGeo, carryViewGeo, type View, type ViewCtx, type ViewGeo, type Category, PIC_BORDER } from "../view/zoom";
-import { narrowGeometry, narrowArea, lowGeometry, lowArea, sheetRelease, popLeftIn, LOW, NARROW, PH_ZOOM_H, PH_HUD_GAP, type NarrowGeometry, type LowGeometry, type SheetMode } from "./phone";
-import { phoneFit, phoneIsFit, phoneClamp, phoneRelease, phoneCarry, PhonePinch, phoneTween, phoneBox, boxRect, boxToPixel, boxToScreen, gridLines, phoneMapNeeded, mapPicture, mapFrame, zoomText, sideways, viewCenter, viewFromCenter, PHONE_HAIR, PHONE_GRID_MIN, PHONE_FIT_MS, PHONE_MAP, androidLag, type PhoneArea, type DeviceBox } from "../view/phoneView";
+import { narrowGeometry, narrowArea, lowGeometry, lowArea, sheetRelease, popLeftIn, phFades, phRevealScroll, LOW, NARROW, PH_ZOOM_H, PH_HUD_GAP, type NarrowGeometry, type LowGeometry, type SheetMode } from "./phone";
+import { phoneFit, phoneIsFit, phoneClamp, phoneRelease, phoneCarry, PhonePinch, phoneTween, phoneBox, boxRect, boxToPixel, boxToScreen, gridLines, phoneMapNeeded, mapPicture, mapFrame, zoomText, sideways, viewCenter, viewFromCenter, PHONE_HAIR, PHONE_GRID_MIN, PHONE_FIT_MS, PHONE_MAP, type PhoneArea, type DeviceBox } from "../view/phoneView";
 import { PH_GROUPS, phCurrent, phRemember, phTap, fanPlace, fanHit, FAN, type PhMember } from "./phoneTools";
 import { h, btn, disabledBtn, icon, txt, bindAct, actOf } from "../ui/dom";
 import { narrowStep } from "./narrow";
@@ -54,6 +57,7 @@ import { askName } from "../ui/nameDialog";
 import { pasteRange } from "../../editor/layerClip";
 import { layerDisplayRows, type LayerListRow, type RowDropHit } from "../../editor/layerTree";
 import { RowDrag, rowIndent, gapRowAt } from "./layerRows";
+import { layerMarks, folderLock, layerColorAt, selectedLayerIds, soleOutsider, type RowMarks } from "./layerOps";
 import { TapManager, bindHold, bindScroll, bindTrack, scrollBoxOf } from "../ui/tap";
 import type { ScrollBox } from "../ui/press";
 import { toast as showToast } from "../ui/dialogs";
@@ -69,6 +73,10 @@ const SKETCH = { shape: "rgba(240,122,26,.9)", selRect: "rgba(44,38,33,.9)", tex
 const SEL_MASK = [31, 162, 255, 90] as const;
 /** ★V222: 縦の色のパネルで、よく使う色の空きを点線の枠で見せる数（1 行＝7） */
 const FAV_SLOTS = 7;
+/** ★V252a: クリッピング中の行を右へずらす分（PC の renderLayers と同じ 12） */
+const CLIP_INDENT = 12;
+/** ★V252a: 狭の半分のシートでレイヤーの一覧が 3 行見える高さ（安全域を除く） */
+const LAYER_SHEET_H = 324;
 /** 選択の点線の 1 回（PC と同じ 4・4 の破線を動かす） */
 const ANTS_MS = 120;
 /** 当たりの一辺（UI §3-7・親§3-3）: 画面の上で 44pt 以上 */
@@ -176,6 +184,8 @@ export interface EditorHost {
   saving(): boolean;
   /** ★V225 (A-1): その他の［設定］（開く前の関所と段取りは画面の側＝workScreen.ts） */
   settings(): void;
+  /** ★V253a (A-285): ［書き出し］（先に保存してから書き出しのシート。段取りは画面の側＝workScreen.ts） */
+  exportWork(): void;
 }
 
 export interface MobileEditorOptions {
@@ -192,6 +202,23 @@ export interface MobileEditorOptions {
 export interface MobileEditorStats {
   repaints: number;
   overlayPaints: number;
+}
+
+/** ★V246f (部B・A-223): トーンの見本の 1 ドットの大きさ（物理の画素の整数 k）と、canvas の大きさ（物理の画素 px・CSS の px）。画面を持たない */
+export function toneDotGeometry(dpr: number, dots: number): { k: number; px: number; css: number } {
+  const d = dpr > 0 && Number.isFinite(dpr) ? dpr : 1;
+  const k = Math.max(1, Math.round(d));
+  const px = dots * k;
+  return { k, px, css: px / d };
+}
+/** 見本の canvas と描き直しの手（密度が変わったら全部を描き直す） */
+const toneRepaint = new WeakMap<HTMLCanvasElement, () => void>();
+let toneDpr = 0;
+if (typeof window !== "undefined") {
+  window.addEventListener("resize", () => {
+    if (toneDpr === 0 || window.devicePixelRatio === toneDpr) return;
+    for (const cv of Array.from(document.querySelectorAll<HTMLCanvasElement>(".mb-tone canvas"))) toneRepaint.get(cv)?.();
+  });
 }
 
 export class MobileEditor extends EditorCore<CoreCallbacks, null> {
@@ -248,6 +275,8 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
   private mbFrameDrag: { from: number; to: number } | null = null;
   /** ★V241k (A-212): 共有の AudioContext を作り直す前に止める手の登録を外す口 */
   private mbAudioReset: (() => void) | null = null;
+  /** ★V245v (A-267): 再生の音の見張りを付けたか */
+  private mbAudioWatched = false;
   private mbOpts: MobileEditorOptions = { fingerDraw: null, penDevice: false, fourFingerTap: true };
   private mbSize: { proj: number; real: number } | null = null;
   private mbSavePrep: string | null = null;
@@ -268,6 +297,9 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
   private mbPickHue = 0;
   /** ★V223: レイヤーのメニューを出しているレイヤー（範囲が変わったら貼り付けの札の字を直す） */
   private mbLayerMenuId: string | null = null;
+  /** ★V252a (A-282): レイヤーの［選択］の形（複数を選ぶ）と、行を押したときの ⌘／Ctrl／Shift */
+  private mbSelecting = false;
+  private mbTapMods = { ctrlOrMeta: false, shift: false, primary: false };
   private mbFloatCv = new WeakMap<object, HTMLCanvasElement>();
   private mbNarrow = false;
   private mbXformPeek = false;
@@ -335,6 +367,8 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     this.mbRange = new RangeMode();
     this.mbColorDragging = false;
     this.mbLayerMenuId = null;
+    this.mbSelecting = false;
+    this.mbTapMods = { ctrlOrMeta: false, shift: false, primary: false };
     this.mbGroupLast = GROUP_FIRST;
     this.mbSheetMode = "half";
     this.mbSheetPull = null;
@@ -492,6 +526,9 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
       case "settings":
         this.mbHost?.settings();
         break;
+      case "export":
+        this.mbHost?.exportWork();
+        break;
       case "wobble":
         void this.mbWobbleAsk();
         break;
@@ -567,6 +604,11 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
       this.mbSyncGroup();
       return true;
     }
+    // ★V252a: レイヤーの［選択］の形を終える（変形の途中は、まず変形の Esc）
+    if (this.mbSelecting && !this.xformActive && !this.cornerActive) {
+      this.mbEndSelect();
+      return true;
+    }
     return false;
   }
   /** キーの出来事を受け手の形へ（入力欄の中か・ボタンにフォーカスがあるか） */
@@ -616,6 +658,7 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
       transforming: this.xformActive || this.cornerActive,
       heavy: this.busyKind !== "" || this.mbHost?.saving() === true,
       transient: this.mbTransientOpen(),
+      selecting: this.mbSelecting,
       panel: this.mbPanel !== null,
       island: this.mbIsland,
     });
@@ -623,7 +666,8 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     if (target === "transient") {
       this.mbCloseTransient();
       this.mbSyncGroup();
-    } else if (target === "panel") this.mbClosePanel();
+    } else if (target === "select") this.mbEndSelect();
+    else if (target === "panel") this.mbClosePanel();
     else this.mbToggleIsland();
     return "closed";
   }
@@ -677,6 +721,19 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
   }
   mbFrameIndex(): number {
     return this.frameIndex;
+  }
+  /** ★V253a (A-285): 書き出しのシートを出す前に再生を止める（音声のシートと同じ: ⏸ した位置も捨てる） */
+  mbStopPlayback(): void {
+    if (this.playing) this.stopPlayback();
+    this.playPaused = null;
+    this.playEnded = null;
+  }
+  /** ★V253a: 書き出しがコマを起こして読む間は、裏の片づけ（眠り）を止める（コアの holdSweep／releaseSweep・必ず対で） */
+  mbHoldSweep(): Promise<void> | null {
+    return this.holdSweep();
+  }
+  mbReleaseSweep(): void {
+    this.releaseSweep();
   }
   /** 広でない大きさ（決-20）の案内が出ているか */
   mbIsNarrow(): boolean {
@@ -973,7 +1030,7 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     // 右の列①（保存・書き出し・その他）
     E.file = h("div", "mb-col mb-right mb-file mb-ui");
     E.save = btn("mb-tool mb-save", t("common.save.btn"), () => this.mbHost?.save(), icon("save", 22), txt("mb-tool-name mb-save-name", t("common.save.btn")));
-    E.export = disabledBtn("mb-tool", t("ed.export.btn"), icon("export", 22), txt("mb-tool-name", t("ed.export.btn")));
+    E.export = btn("mb-tool", t("ed.export.btn"), () => this.mbHost?.exportWork(), icon("export", 22), txt("mb-tool-name", t("ed.export.btn")));
     E.moreBtn = btn("mb-tool", mt("mb.more.btn"), () => this.mbToggleMore(), icon("more", 22), txt("mb-tool-name", mt("mb.more.btn")));
     E.file.append(E.save, E.export, E.moreBtn);
     // 右の列②（太さ）
@@ -1026,9 +1083,11 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     E.phBoxRow1 = h("div", "mb-phbox-row");
     E.phBoxRow2 = h("div", "mb-phbox-row");
     E.phTools = h("div", "mb-phtools");
+    E.phTools.addEventListener("scroll", () => this.mbPhFade(), { passive: true }); // ★V245j (D-M3-48): 指で送っている間も薄い側を数え直す
     E.phFavs = h("div", "mb-phfavs");
     E.phC1 = h("div", "mb-phcluster");
     E.phC2 = h("div", "mb-phcluster");
+    E.phC3 = h("div", "mb-phcluster");
     E.phSpace = h("span", "mb-phspace");
     E.phSepA = h("span", "mb-phsep");
     E.phSepB = h("span", "mb-phsep");
@@ -1189,19 +1248,21 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
       E.toolrow.replaceChildren();
       E.bar.replaceChildren(E.prev, E.next, E.copyPrev, E.expand, E.barSep);
       if (narrow) {
-        E.phTop.replaceChildren(E.back, E.phLayer, E.onion, E.phSpace, E.hide, E.save, E.moreBtn);
+        E.phTop.replaceChildren(E.back, E.phLayer, E.onion, E.phSpace, E.hide, E.save);
         E.phRow.replaceChildren(E.undo, E.redo, E.film, E.add, E.play);
         E.phBoxRow1.replaceChildren(E.phTools, E.phSepC, E.phColor, E.phSize);
-        E.phBoxRow2.replaceChildren(E.phFavs, E.phFavMore);
+        E.phBoxRow2.replaceChildren(E.phFavs, E.phFavMore, E.moreBtn); // ★V245g (D-M3-45): ［その他］は2段目の右端
         E.phBox.replaceChildren(E.phBoxRow1, E.phBoxRow2);
         E.phBottom.replaceChildren(E.phRow, E.phBox);
       } else {
-        E.phTop.replaceChildren(E.back, E.phLayer, E.onion, E.phSepA, E.play, E.count, E.film, E.add, E.phSepB, E.save, E.moreBtn);
+        E.phTop.replaceChildren(E.back, E.phLayer, E.onion, E.phSepA, E.play, E.count, E.film, E.add, E.phSepB, E.save);
         E.phC1.replaceChildren(E.undo, E.redo);
         E.phC2.replaceChildren(E.phColor, E.phSize);
         // ［ツールを隠す］は右端（利き手が左なら左端＝arrange.ts の showToolsCorner と同じ側）
         const handLeft = this.mbHand === "left";
-        E.phBottom.replaceChildren(...(handLeft ? [E.hide] : []), E.phC1, E.phTools, E.phC2, ...(handLeft ? [] : [E.hide]));
+        // ★V245g (D-M3-45): ［その他］と［ツールを隠す］は 1 つのかたまり（右手＝その他・隠す／左手＝隠す・その他）
+        E.phC3.replaceChildren(...(handLeft ? [E.hide, E.moreBtn] : [E.moreBtn, E.hide]));
+        E.phBottom.replaceChildren(...(handLeft ? [E.phC3] : []), E.phC1, E.phTools, E.phC2, ...(handLeft ? [] : [E.phC3]));
       }
       this.mbSyncPhTools();
       this.mbSyncPhLayer();
@@ -1247,6 +1308,7 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
       for (const el of [E.phTop, E.phBottom, E.phChip, E.phShow]) el.style.cssText = "";
       E.phChip.hidden = E.phShow.hidden = true;
       E.panel.style.left = E.panel.style.width = E.panel.style.paddingBottom = "";
+      E.panel.style.removeProperty("--mb-pad-b");
       E.island.style.left = E.island.style.width = "";
       root?.classList.remove("mb-kb-low");
       document.documentElement.style.removeProperty("--mb-toast-top");
@@ -1279,6 +1341,7 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
       this.mbPlaceIsland();
       this.mbPlacePop();
       this.mbSyncHud();
+      this.mbPhReveal();
       return;
     }
     const g = this.mbShape === "medium" ? mediumGeometry(w, hh, this.mbDpr()) : null;
@@ -1482,7 +1545,7 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     type GestureEv = Event & { scale: number; clientX: number; clientY: number };
     this.mbOn(root, "gesturestart", ((e: GestureEv) => {
       e.preventDefault();
-      if (onCanvas(e) && !this.mbDrawing && !this.mbLive) this.mbWheel?.nativeStart(e.clientX, e.clientY);
+      if (onCanvas(e) && !this.mbDrawing && !this.mbLive) this.mbWheel?.nativeStart(e.clientX, e.clientY, this.mbRouter?.hasFingerContact() ?? false); // ★V245l・★V245m (A-156): 指が触れている間の gesture は絵の倍率に使わない（接触は振り分け層が持つ）
     }) as EventListener, false, { passive: false });
     this.mbOn(root, "gesturechange", ((e: GestureEv) => {
       e.preventDefault();
@@ -1722,13 +1785,6 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
 
   /** ★V241d (REQ v0.6 §3-6): スマホの置き方の絵の箱（物理画素の整数）。広・中と、ひねっている途中は null */
   private mbBoxNow(v: View | null = this.mbView): DeviceBox | null {
-    const b = this.mbBoxPlain(v);
-    // ★V242d (A-196): Android だけ、画素とドットの数え方を渡す（枠の中の canvas の位置の端数ぶん、絵が左上へ寄って映る）。iPhone と iPad は渡さない
-    if (b && v && document.documentElement.classList.contains("mb-android")) b.lag = androidLag(b.dpr, v.rotationDeg, this.mbFlip);
-    return b;
-  }
-  /** ★V242d: 数え方を渡す前の箱（今までの mbBoxNow の中身） */
-  private mbBoxPlain(v: View | null): DeviceBox | null {
     return v && this.mbPh() ? phoneBox(v, this.mbDpr()) : null;
   }
 
@@ -1775,7 +1831,11 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     const r = box ? boxRect(box) : { x: v.x, y: v.y, w: (side ? H : W) * v.scale, h: (side ? W : H) * v.scale };
     const ew = side ? r.h : r.w;
     const eh = side ? r.w : r.h;
-    const LINE = 2; // 縁の線（枠の箱の左上から絵の中身まで）
+    // ★V246g (A-199): Android の WebView は、回した枠の中の canvas の位置（余白 2＋線 2）を画素に切り捨てて描く。
+    //  Android のスマホの枠は余白と線を持たず、線は影で描く（android.css の ★V246g の節）＝canvas は枠の左上ちょうど（寄りの数え方は要らない）
+    const android = document.documentElement.classList.contains("mb-android");
+    const LINE = android ? 0 : 2; // 縁の線（枠の箱の左上から絵の中身まで）
+    const OUT = android ? 0 : PIC_BORDER - LINE; // 線の外の透明（margin）
     const a = (v.rotationDeg * Math.PI) / 180;
     const lx = (LINE + ew / 2) * (this.mbFlip ? -1 : 1);
     const ly = LINE + eh / 2;
@@ -1786,9 +1846,9 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     pic.classList.toggle("mb-settling", animate && !this.mbReducedMotion());
     this.mbPicLayout(pic, { sx: ew / W, sy: eh / H });
     // 枠の箱は、線の外の透明 2（margin）の内に置かれる＝位置から引く
-    pic.style.transform = `translate(${px - (PIC_BORDER - LINE)}px, ${py - (PIC_BORDER - LINE)}px) rotate(${v.rotationDeg}deg)${this.mbFlip ? " scaleX(-1)" : ""}`;
+    pic.style.transform = `translate(${px - OUT}px, ${py - OUT}px) rotate(${v.rotationDeg}deg)${this.mbFlip ? " scaleX(-1)" : ""}`;
     // ★V241k (D-M3-36): めくるの軸（枠の左上＝線の外の透明 2 の内）から、見えている絵の真ん中までの縦の距離
-    pic.style.setProperty("--mb-page-cy", `${mbPageCy(r.y + r.h / 2 - (box ? PHONE_HAIR / dpr : 0), PIC_BORDER - LINE)}px`);
+    pic.style.setProperty("--mb-page-cy", `${mbPageCy(r.y + r.h / 2 - (box ? PHONE_HAIR / dpr : 0), OUT)}px`);
     this.mbSyncHud();
     this.mbPlaceDecide(); // ★V241k (D-M3-43): ［全体を見る］と地図が動いたら置き直す
     this.mbPaintUi();
@@ -2617,7 +2677,7 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
 
   private mbTogglePanel(p: PanelId): void {
     if (this.mbPanel === p) {
-      this.mbClosePanel();
+      this.mbDismissPanel();
       return;
     }
     this.mbOpenPanel(p);
@@ -2694,7 +2754,7 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
   private mbPanelHead(title: string, ...extra: HTMLElement[]): HTMLElement {
     // ★V241f (REQ v0.7 §5-2): 低のパネルの頭の題は、7 言語で全部読める（「…」にしない・2 行にしない）。置いたあとで字を詰める
     if (this.mbShape === "low") requestAnimationFrame(() => this.mbFitLowTitles());
-    return h("div", "mb-panel-head", txt("mb-panel-title", title), ...extra, btn("mb-sq mb-close", t("common.close.btn"), () => this.mbClosePanel(), icon("close", 20)));
+    return h("div", "mb-panel-head", txt("mb-panel-title", title), ...extra, btn("mb-sq mb-close", t("common.close.btn"), () => this.mbDismissPanel(), icon("close", 20)));
   }
 
   // ---------------- ★V241 (M-3・REQ_mobile_m3_phone.md §3): 狭（スマホ縦）の下からのシート・太さの島・下の帯・倍率の札 ----------------
@@ -2723,7 +2783,7 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
           if (!p) return;
           const next = cancelled ? this.mbSheetMode : sheetRelease(this.mbSheetMode, p.dy);
           if (next === "close") {
-            this.mbClosePanel();
+            this.mbDismissPanel();
             return;
           }
           this.mbSheetMode = next;
@@ -2760,6 +2820,7 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
       // 読み上げ: ▾ のあるものは、まとまりの説明（「ペン（押したまま上へはじくとブラシ）」）。いま違う種類なら、その名前を頭に付ける
       b.ariaLabel = g.aria ? (m === g.members[0] ? mt(g.aria as MbKey) : `${name(m)} · ${mt(g.aria as MbKey)}`) : name(m);
     });
+    this.mbPhReveal();
     const i = Math.max(0, PEN_SIZES.indexOf(this.penSize as (typeof PEN_SIZES)[number]));
     const dd = [4, 6, 8, 11, 15, 20][i] ?? 8;
     E.phSizeDot.style.width = E.phSizeDot.style.height = `${dd}px`;
@@ -2771,6 +2832,49 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     E.onion?.classList.toggle("mb-lit", ph && this.onionLevel > 0);
     if (ph) E.onion?.setAttribute("aria-pressed", this.onionLevel > 0 ? "true" : "false");
     else E.onion?.removeAttribute("aria-pressed");
+  }
+
+  private mbPhRevealKey = "";
+  /**
+   * ★V245g (D-M3-47)・★V245j (D-M3-48): ツールの並びが入りきらないとき、
+   * (1) 続きが隠れている側だけを薄くする（右に続きがあれば右・左にあれば左・両方なら両方・入りきる幅ではどちらも無し。縦と横とも。指で送っている間も scroll で数え直す＝mbPhFade）
+   * (2) 選んでいるツールが見えない所（薄くした所にかかる所も）にあれば、薄くした所にかからない所まで並びを送る（選びなおしか置き方が変わったときだけ・指で送っている途中には送り直さない）
+   */
+  private mbPhReveal(): void {
+    const box = this.mbEl.phTools;
+    if (!box || !this.mbPh()) return;
+    const over = box.scrollWidth > box.clientWidth + 1;
+    this.mbPhFade();
+    const cur = phCurrent(this.tool, this.shapeKind, this.shapeFill);
+    const sc = this.mbScreen();
+    const key = `${cur ? cur.group : "-"}|${sc.w}x${sc.h}|${this.mbShape}|${box.clientWidth}`;
+    if (key === this.mbPhRevealKey) return;
+    this.mbPhRevealKey = key;
+    if (!over || !cur) return;
+    const el = box.children[cur.group] as HTMLElement | undefined;
+    if (!el) return;
+    const br = box.getBoundingClientRect();
+    const er = el.getBoundingClientRect();
+    const elL = er.left - br.left + box.scrollLeft;
+    const elR = er.right - br.left + box.scrollLeft;
+    box.scrollLeft = phRevealScroll(box.scrollLeft, box.scrollWidth, box.clientWidth, elL, elR);
+    this.mbPhFade();
+  }
+
+  /** ★V245j (D-M3-48): ツールの並びの薄い側の印（mb-fade-l・mb-fade-r）を今の送り量から付け直す */
+  private mbPhFade(): void {
+    const box = this.mbEl.phTools;
+    if (!box) return;
+    const f = this.mbPh() ? phFades(box.scrollLeft, box.scrollWidth, box.clientWidth) : { left: false, right: false };
+    box.classList.toggle("mb-fade-l", f.left);
+    box.classList.toggle("mb-fade-r", f.right);
+  }
+
+  /** ★V252a: 横に送る操作の段の、続きが隠れている側だけを薄くする（phone.css の .mb-fade-l／-r） */
+  private mbBarFade(box: HTMLElement): void {
+    const f = phFades(box.scrollLeft, box.scrollWidth, box.clientWidth);
+    box.classList.toggle("mb-fade-l", f.left);
+    box.classList.toggle("mb-fade-r", f.right);
   }
 
   /** ツールの並びの札をタップ（§4-1）: ほかのまとまりなら最後に使ったものへ持ち替える・選んでいるものなら設定のシート（スポイトは何もしない） */
@@ -3008,8 +3112,34 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
   }
 
   /** 上の段／上のツールバーのレイヤーの札（いまのレイヤーの小さな絵・名前・「3/4」） */
+  /** ★V252a: レイヤーの札の右上の数（［選択］の形の間だけ＝パネルを閉じていても、複数を選んでいると分かる） */
+  private mbSyncSelBadge(): void {
+    const n = this.mbSelecting ? Math.max(1, selectedLayerIds(this.project, this.selectedNodeIds).length) : 0;
+    for (const b of [this.mbEl.phLayer, this.mbEl.pLayer]) {
+      if (!b) continue;
+      let badge = b.querySelector<HTMLElement>(":scope > .mb-selbadge");
+      if (!n) {
+        badge?.remove();
+        continue;
+      }
+      if (!badge) {
+        badge = txt("mb-selbadge mb-num", "");
+        b.append(badge);
+      }
+      badge.textContent = String(n);
+      badge.title = mt("mb.layer.selected.label", { n });
+    }
+  }
+
+  /** ★V252a: 狭の半分のシートの上端。レイヤーのパネルは一覧が 3 行見える高さを下限にする（絵に少し重なる） */
+  private mbSheetHalfY(g: NarrowGeometry): number {
+    if (this.mbPanel !== "layer") return g.sheet.y;
+    return Math.max(g.sheetFull.y, Math.min(g.sheet.y, this.mbScreen().h - LAYER_SHEET_H - safeInsets().bottom));
+  }
+
   private mbSyncPhLayer(): void {
     const E = this.mbEl;
+    this.mbSyncSelBadge();
     if (!E.phLayer || !this.mbPh()) return;
     const defs = this.project.layerDefs;
     const i = defs.findIndex((l) => l.id === this.activeLayerId);
@@ -3121,7 +3251,7 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     if (this.mbPanel !== null && E.panel && !E.panel.hidden) {
       // 位置は決まりの数から読む（開くときの動き〔下から出る〕の途中の矩形を読むと、シートの上端が実際より下に出る）
       const ng = this.mbNarrowGeo();
-      if (ng) bottom = Math.min(bottom, (this.mbSheetMode === "full" ? ng.sheetFull.y : ng.sheet.y) - PH_HUD_GAP);
+      if (ng) bottom = Math.min(bottom, (this.mbSheetMode === "full" ? ng.sheetFull.y : this.mbSheetHalfY(ng)) - PH_HUD_GAP);
       else if (lg) {
         const r = this.mbToolsHidden ? lg.panelHidden : lg.panel;
         if (r.x < area.x + area.w / 2) zoomX = Math.max(zoomX, r.x + r.w + PH_HUD_GAP);
@@ -3162,7 +3292,10 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
       h(
         "div",
         "mb-gcards mb-mcards",
-        card(t("ed.export.btn"), "export", null),
+        card(t("ed.export.btn"), "export", () => {
+          this.mbClosePanel();
+          this.mbHost?.exportWork();
+        }),
         card(mt("mb.view.btn"), "display", () => this.mbOpenPanel("view")),
         card(t("ed.tl.head.label"), "chev-up", () => this.mbToggleIsland(), mt("mb.timeline.expand.title")),
         card(t("ed.tool.copyprev.label"), "copyprev", () => this.runCoreCommand("edit.copyPrev"))
@@ -3193,7 +3326,7 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
         row(t("ed.tool.audio.label"), "audio", () => void this.mbOpenAudio()),
         row(mt("mb.more.clearFrame.btn"), "clear", () => this.runCoreCommand("edit.clearFrame"), true),
         row(t("lib.settings.title"), "gear", () => this.mbHost?.settings()),
-        row(mt("mb.more.post.btn"), "post", null)
+        row(mt("mb.more.post.btn"), "post", galleryAvailable() ? () => void postFromEditor() : null)
       )
     );
   }
@@ -3205,6 +3338,7 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
         placeConvertedImage: (src, tr) => this.placeConvertedImage(src, tr),
         placeConvertedFrames: (src, tr) => this.placeConvertedFrames(src, tr),
         log: (l) => this.cb.appendLog?.(l),
+        busy: (fn) => this.runHeavy("image.frames", t("ed.heavy.imageFrames.msg"), fn),
       })
     );
   }
@@ -3272,7 +3406,9 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     const el = this.mbEl.panel;
     if (!el || !this.mbPanel) return;
     const top0 = el.scrollTop; // 組み直す前に読む（空にすると 0 に縮む）
+    const bar0 = el.querySelector<HTMLElement>(".mb-lbar:not(.mb-lbar-sel) > .mb-lscroll")?.scrollLeft ?? 0; // ★V252a: 横に送った操作の段の位置
     el.replaceChildren();
+    el.classList.remove("mb-lpanel", "mb-lsel", "mb-rowdrag");
     this.mbLayerMenuId = null;
     el.classList.toggle("mb-panel-wide", this.mbPanel === "color");
     if (this.mbPanel === "color") this.mbColorPanel(el);
@@ -3282,6 +3418,14 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     else this.mbViewPanel(el);
     this.mbSheetDress();
     if (this.mbPh()) el.scrollTop = top0; // 組み直しても、送った位置はそのまま
+    const scroll = el.querySelector<HTMLElement>(".mb-lbar > .mb-lscroll");
+    if (scroll) {
+      // ★V252a: 段を組み直しても、送った位置はそのまま（選ぶ形の段は頭から）。薄い側は、横に送れるときだけ
+      if (!scroll.parentElement!.classList.contains("mb-lbar-sel")) scroll.scrollLeft = bar0;
+      scroll.addEventListener("scroll", () => this.mbBarFade(scroll), { passive: true });
+      this.mbBarFade(scroll);
+      requestAnimationFrame(() => this.mbBarFade(scroll)); // 開いた直後は幅がまだ決まっていない
+    }
     // ★V222 (■2(2)): 縦のツールの設定と表示は 2 列（印 .mb-split の前と後）。入らない分はパネルの中で縦に送る
     if (this.mbShape === "medium" && (this.mbPanel === "toolset" || this.mbPanel === "view")) this.mbTwoCols(el);
   }
@@ -3321,9 +3465,17 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
           this.mbRerender();
         });
         b.style.setProperty("--sw", hex);
+        bindHold(b, { hold: () => void this.deletePaletteColor(hex).then(() => this.mbRerender()) });
         grid.append(b);
       }
-      work.push(head, grid);
+      // ★V252a (A-282): 使っていない色を消す（1 色・まとめて）。見本の長押しでも 1 色を消せる（PC の右クリック）。
+      //  使っているかの調べと確認はコア（deletePaletteColor・tidyPaletteColors）
+      const del =
+        this.colorHex && cols.includes(this.colorHex)
+          ? btn("mb-wide mb-cdel", mt("mb.color.delete.btn"), () => void this.deletePaletteColor(this.colorHex).then(() => this.mbRerender()), icon("trash", 18), txt("", mt("mb.color.delete.btn")))
+          : disabledBtn("mb-wide mb-cdel", mt("mb.color.delete.btn"), icon("trash", 18), txt("", mt("mb.color.delete.btn")));
+      const tidy = btn("mb-wide mb-ctidy", t("ed.color.tidy.btn"), () => void this.tidyPaletteColors().then(() => this.mbRerender()), icon("clear", 18), txt("", t("ed.color.tidy.btn")));
+      work.push(head, grid, h("div", "mb-btnrow mb-cwork", del, tidy));
     }
     // フルカラーの色の選び（色の四角と色相）。横は幅 320 のパネルで四角 252×150・間 10・縦棒 28。縦は右の列の幅から縦棒 30 と間 12 を引いた幅×176
     // ★V241b: 低はパネルの幅（240・左右の余白 10）から縦棒 30 と間 12 を引いた幅（画面の幅から決めるとパネルからはみ出す）
@@ -3446,21 +3598,38 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
       if (this.colorHex) this.setPaper(this.colorHex);
       this.mbRerender();
     }, txt("mb-row-label", t("ed.color.paper.label")), pd, icon("chev-right", 18));
+    // ★V252a (A-282): PC と同じ 6 色の紙と透明の紙
+    const paperPal = h("div", "mb-swatches mb-paperpal");
+    for (const hex of [UGO_COLORS.white, UGO_COLORS.black, UGO_COLORS.red, UGO3D_BLUE, UGO_COLORS.yellow, UGO_COLORS.green]) {
+      const b = btn(`mb-swatch${paperIdx !== 0 && paperHex.toLowerCase() === hex ? " mb-on" : ""}`, t("ed.color.paper.swatch.title", { hex }), () => {
+        this.setPaper(hex);
+        this.mbRerender();
+      });
+      b.style.setProperty("--sw", hex);
+      paperPal.append(b);
+    }
+    paperPal.append(
+      btn(`mb-swatch mb-clear${paperIdx === 0 ? " mb-on" : ""}`, t("ed.color.paper.transparent.title"), () => {
+        this.setPaper("");
+        this.mbRerender();
+      })
+    );
+    const paperBox = h("div", "mb-paper", paper, paperPal);
     if (medium || phone) {
       // 右の列の上: 「フルカラー」のスイッチの行（高さ 32・押すと PC と同じ toggleFullcolor）
       const sw = h("span", `mb-switch${full ? " mb-on" : ""}`, h("span", "mb-knob"));
       const fullRow = btn("mb-switch-row mb-cp-switch", t("ed.color.fullcolor.label"), () => void this.toggleFullcolor().then(() => this.mbRerender()), txt("mb-switch-label", t("ed.color.fullcolor.label")), sw);
       fullRow.setAttribute("role", "switch");
       fullRow.setAttribute("aria-checked", full ? "true" : "false");
-      if (phone) el.append(fullRow, ...work, ...(picker ? [picker] : []), ...(hexRow ? [hexRow] : []), favHead, favs, paper);
-      else el.append(h("div", "mb-ccols", h("div", "mb-ccol", ...work, favHead, favs, paper), h("div", "mb-ccol mb-cp-col", fullRow, ...(picker ? [picker] : []), ...(hexRow ? [hexRow] : []))));
+      if (phone) el.append(fullRow, ...work, ...(picker ? [picker] : []), ...(hexRow ? [hexRow] : []), favHead, favs, paperBox);
+      else el.append(h("div", "mb-ccols", h("div", "mb-ccol", ...work, favHead, favs, paperBox), h("div", "mb-ccol mb-cp-col", fullRow, ...(picker ? [picker] : []), ...(hexRow ? [hexRow] : []))));
       return;
     }
     const seg = this.mbSeg([
       { label: mt("mb.color.palette.btn"), on: !full, act: () => full && void this.toggleFullcolor().then(() => this.mbRerender()) },
       { label: t("ed.color.fullcolor.label"), on: full, act: () => !full && void this.toggleFullcolor().then(() => this.mbRerender()) },
     ]);
-    el.append(seg, ...work, ...(picker ? [picker] : []), favHead, favs, paper);
+    el.append(seg, ...work, ...(picker ? [picker] : []), favHead, favs, paperBox);
   }
 
   /** レイヤーのパネル。★V222 (UI §5-5・E-14): 行の並びは PC と同じ layerDisplayRows（フォルダの行＝開閉の印・フォルダの絵・中の行は 18 下げる）。
@@ -3468,12 +3637,22 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
    *  レイヤーの行を長押しの前に左へすべらせると統合と削除（今のまま） */
   private mbLayerPanel(el: HTMLElement): void {
     const defs = this.project.layerDefs;
+    const selecting = this.mbSelecting;
+    // ★V252a (A-282): 頭の［選択］＝複数を選ぶ形。押すと行の頭に丸い印が出て、下の操作が替わる
+    const sel = btn("mb-chip mb-lselect", mt("mb.layer.select.btn"), () => (this.mbSelecting ? this.mbEndSelect() : this.mbStartSelect()), txt("", mt("mb.layer.select.btn")));
+    sel.setAttribute("aria-pressed", selecting ? "true" : "false");
+    el.classList.add("mb-lpanel");
+    el.classList.toggle("mb-lsel", selecting);
+    el.classList.toggle("mb-rowdrag", this.mbRowDrag !== null);
     el.append(
       this.mbPanelHead(
         t("ed.layer.head.label"),
         txt("mb-num mb-soft", String(defs.length)),
+        sel,
         btn("mb-sq", mt("mb.layer.add.btn"), () => {
           this.addLayer();
+          // ★V252a: 選ぶ形で足したら、丸は足したレイヤーへ
+          if (this.mbSelecting) this.mbSelectOnly(this.activeLayerId);
           this.mbRerender();
         }, icon("add", 20)),
         btn("mb-sq", mt("mb.layer.folder.btn"), () => {
@@ -3486,13 +3665,18 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     const rows = layerDisplayRows(this.project);
     const order = rows.map((r) => r.id);
     const plan = this.mbRowDrag?.plan ?? null;
+    const clipBases = clipBaseMap(this.project);
+    const states = effectiveLayerStates(this.project);
     rows.forEach((r, idx) => {
-      const row = r.kind === "folder" ? this.mbFolderRow(r, order) : this.mbLayerRow(r, order);
+      const marks = r.kind === "layer" ? this.mbLayerMarks(r.id, clipBases, states) : null;
+      const row = r.kind === "folder" ? this.mbFolderRow(r, order) : this.mbLayerRow(r, order, marks);
       if (!row) return;
       row.dataset.idx = String(idx);
       // ★V227 (R-1): フォルダの中の行は、行の箱ごと右へずらす（箱の左端が親より下がる・右端は揃う）。中の余白と並びはどの段も同じ
       row.style.paddingLeft = "8px";
       row.style.marginLeft = `${rowIndent(r.depth)}px`;
+      // ★V252a: クリッピング中の行は PC と同じくもう 12 右へずらす
+      if (marks?.clip) row.style.marginLeft = `${rowIndent(r.depth) + CLIP_INDENT}px`;
       if (this.mbRowDrag && this.mbRowDrag.ids.includes(r.id)) row.classList.add("mb-dragging");
       if (plan?.view.kind === "into" && plan.view.rowIdx === idx) row.classList.add("mb-drop-into");
       if (plan?.view.kind === "line" && plan.view.gap === idx) row.classList.add("mb-drop-above");
@@ -3501,6 +3685,8 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     if (plan?.view.kind === "line" && plan.view.gap >= rows.length) list.classList.add("mb-drop-end");
     // ★V227 (R-3): 行の左の空いた所（ずらした分）を押したら、その行を押したのと同じ（落とす所は縦の位置だけで決まる＝mbRowDragMove）
     let down: { x: number; y: number } | null = null;
+    // ★V252a: ハードウェアキーボードの ⌘／Ctrl／Shift を押しながらのタップを、行の押しに渡す（PC と同じ選び方。capture なので下の控えより先に動く）
+    list.addEventListener("pointerdown", (e) => (this.mbTapMods = { ctrlOrMeta: e.ctrlKey || e.metaKey, shift: e.shiftKey, primary: primaryMod(e) }), { capture: true, passive: true });
     list.addEventListener("pointerdown", (e) => (down = { x: e.clientX, y: e.clientY }), { passive: true });
     bindAct(list, () => {
       if (!down) return;
@@ -3510,30 +3696,221 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
       if (body) actOf(body)?.act();
     });
     el.append(list);
-    const cur = defs.find((l) => l.id === this.activeLayerId);
-    if (cur) {
-      el.append(
+    // ★V252a: 不透明度と操作の段は 1 つの入れ物（縦の iPad は右の列・ほかは入れ物を透かして段が下に残る）
+    const side = h("div", "mb-lside");
+    el.append(side);
+    if (selecting) {
+      side.append(this.mbSelectBar());
+      return;
+    }
+    const folder = this.selectedFolderId ? this.folderById(this.selectedFolderId) ?? null : null;
+    const cur = defs.find((l) => l.id === this.activeLayerId) ?? null;
+    if (folder) {
+      // ★V252a: フォルダを選んでいるときは、フォルダの不透明度（前は描く先のレイヤーの不透明度が出ていた）
+      let before: number | null = null;
+      side.append(
+        this.mbSlider(mt("mb.layer.opacity.label"), 0, 100, Math.round((folder.opacity ?? 1) * 100), (v) => {
+          if (before === null) before = folder.opacity;
+          this.setFolderOpacityLive(folder, v);
+        }, () => {
+          this.commitFolderOpacity(folder, before);
+          before = null;
+          this.mbRerender();
+        })
+      );
+    } else if (cur) {
+      side.append(
         // ★V231 (A-158): レイヤーは 10〜100（PC と同じ）・コアへは 0〜100 の値をそのまま渡す（コアの setLayerOpacityLive が 100 で割る）
-        this.mbSlider(mt("mb.layer.opacity.label"), 10, 100, Math.round((cur.opacity ?? 1) * 100), (v) => this.setLayerOpacityLive(cur, v), () => this.mbRerender())
+        // ★V252a: 離したら commitLayerOpacity（PC の A-146 と同じ。コマの帯の絵が古いままにならない）
+        this.mbSlider(mt("mb.layer.opacity.label"), 10, 100, Math.round((cur.opacity ?? 1) * 100), (v) => this.setLayerOpacityLive(cur, v), () => {
+          this.commitLayerOpacity();
+          this.mbRerender();
+        })
       );
     }
-    el.append(
-      h(
-        "div",
-        "mb-panel-foot",
-        btn("mb-wide", t("ed.layer.mergeDown.title"), () => void this.mergeLayerDown().then(() => this.mbRerender()), icon("merge-down", 20), txt("", t("ed.layer.mergeDown.title"))),
-        btn("mb-sq", t("ed.layer.shared.off.title"), () => cur && void this.toggleLayerShared(cur.id).then(() => this.mbRerender()), icon("pin", 20)),
-        btn("mb-sq", mt("mb.layer.delete.btn"), () => void this.deleteLayer().then(() => this.mbRerender()), icon("trash", 20))
-      )
-    );
+    side.append(this.mbLayerActions(cur, folder));
   }
 
-  /** レイヤーの行（目・サムネ・名前・全コマ共通の印。左へすべらせると統合と削除） */
-  private mbLayerRow(r: LayerListRow, order: string[]): HTMLElement | null {
+  /** 行の印（クリッピング・ロック・全コマ共通・レイヤーカラー）の入力を作る */
+  private mbLayerMarks(id: string, clipBases: ReadonlyMap<string, string | null>, states: ReadonlyMap<string, { visible: boolean }>): RowMarks | null {
+    const ld = this.project.layerDefs.find((l) => l.id === id);
+    return ld ? layerMarks(this.project, this.frameIndex, ld, clipBases, states) : null;
+  }
+
+  /** ★V252a: 行の名前の下の小さな印の並び（オフのものは出さない）。薄いのは、土台が無い／隠れているクリッピングと、親のフォルダから効くロック */
+  private mbMarksOf(marks: RowMarks | null, drawing: boolean): { el: HTMLElement | null; words: string[] } {
+    const words: string[] = [];
+    const kids: HTMLElement[] = [];
+    const add = (word: string, faded: boolean, child: Node | HTMLElement) => {
+      words.push(word);
+      kids.push(h("span", `mb-lmark${faded ? " mb-faded" : ""}`, child));
+    };
+    if (drawing) add(mt("mb.layer.drawing.title"), false, icon("pen", 14));
+    if (marks?.clip) add(marks.clip === "nobase" ? mt("mb.layer.noBase.title") : mt("mb.layer.clip.btn"), marks.clip === "nobase", icon("clip", 14));
+    if (marks?.lock) add(marks.lock === "parent" ? mt("mb.layer.lockFolder.title") : mt("mb.layer.lock.btn"), marks.lock === "parent", icon("lock", 14));
+    if (marks?.shared) add(mt("mb.layer.shared.btn"), false, icon("pin", 14));
+    if (marks?.color) {
+      const dot = h("span", "mb-ldot");
+      dot.style.setProperty("--sw", marks.color);
+      add(mt("mb.layer.colorShort.btn"), false, dot);
+    }
+    return { el: kids.length ? h("span", "mb-lmarks", ...kids) : null, words };
+  }
+
+  /** ★V252a: 選ぶ形の丸い印（押すと入る／外れる） */
+  private mbCheckBtn(id: string, name: string, kind: "layer" | "folder", order: string[]): HTMLElement {
+    const on = this.selectedNodeIds.has(id);
+    const b = btn(`mb-eye mb-lcheck${on ? " mb-on" : ""}`, mt("mb.layer.check.title", { name }), () => this.mbRowTap(id, kind, order), h("span", "mb-lcircle", on ? icon("check", 14) : null));
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+    return b;
+  }
+
+  /** ★V252a (A-282): 行を押したときの選び方。選ぶ形の間は、入る／外れる（PC の Ctrl＋クリック）。Shift を押していれば範囲。
+   *  選ぶ形でないときは今まで通り（いまの行をもう一度押すとメニュー）。ハードウェアキーボードの ⌘／Ctrl／Shift は PC と同じ */
+  private mbRowTap(id: string, kind: "layer" | "folder", order: string[]): void {
+    const mods = this.mbTapMods;
+    this.mbTapMods = { ctrlOrMeta: false, shift: false, primary: false };
+    if (this.mbSelecting) {
+      this.selectLayerRow(id, kind, mods.shift ? { ctrlOrMeta: false, shift: true, primary: true } : { ctrlOrMeta: true, shift: false, primary: true }, order);
+      this.mbNormalizeSelection(order);
+    } else if (mods.ctrlOrMeta || mods.shift) {
+      this.selectLayerRow(id, kind, mods, order);
+      if (selectedLayerIds(this.project, this.selectedNodeIds).length > 1) {
+        this.mbSelecting = true;
+        this.selectedFolderId = null;
+      }
+    } else if (kind === "layer" && this.activeLayerId === id && !this.selectedFolderId) {
+      this.mbLayerMenu(id);
+      return;
+    } else if (kind === "folder" && this.selectedFolderId === id) {
+      this.mbFolderMenu(id);
+      return;
+    } else this.selectLayerRow(id, kind, { ctrlOrMeta: false, shift: false, primary: false }, order);
+    this.mbSyncPhLayer();
+    this.mbRerender();
+  }
+
+  /** 選びが 0 になったら、いまのレイヤー 1 枚に戻す。丸の付いた 1 枚が描く先でなければ、描く先をそこへ移す
+   *  （コアの移動・変形は、選びが 1 枚だけのとき描く先を対象にする） */
+  private mbNormalizeSelection(order: string[]): void {
+    this.pruneSelection();
+    const lone = soleOutsider(this.project, this.selectedNodeIds, this.activeLayerId);
+    if (lone) this.selectLayerRow(lone, "layer", { ctrlOrMeta: false, shift: false, primary: false }, order);
+  }
+
+  /** 1 つだけを選んだ形にする（描く先もそのレイヤー） */
+  private mbSelectOnly(id: string): void {
+    this.selectLayerRow(id, "layer", { ctrlOrMeta: false, shift: false, primary: false }, layerDisplayRows(this.project).map((r) => r.id));
+  }
+
+  /** 選ぶ形に入る（いまの選び＝いまのレイヤーかフォルダに丸が付いた形から） */
+  private mbStartSelect(): void {
+    this.mbSelecting = true;
+    this.selectedFolderId = null;
+    this.pruneSelection();
+    // レイヤーを足した・取り消した後は、選びが描く先を含まないまま残ることがある。そのときは描く先だけから始める
+    if (!this.selectedNodeIds.has(this.activeLayerId)) this.mbSelectOnly(this.activeLayerId);
+    this.mbSyncPhLayer();
+    this.mbRerender();
+  }
+
+  /** 選ぶ形を終える（いまのレイヤー 1 枚に戻す） */
+  private mbEndSelect(): void {
+    if (!this.mbSelecting) return;
+    this.mbSelecting = false;
+    this.selectedFolderId = null;
+    this.mbSelectOnly(this.activeLayerId);
+    this.mbSyncPhLayer();
+    this.mbRerender();
+  }
+
+  /** パネルを利用者が閉じる（×・下に引く・札をもう一度）。レイヤーのパネルの選ぶ形は、ここで終える */
+  private mbDismissPanel(): void {
+    if (this.mbPanel === "layer") this.mbEndSelect();
+    this.mbClosePanel();
+  }
+
+  /** ★V252a: 選ぶ形の下の段（{n} 枚を選択中・動かす・変形・ゆらゆら・選択をやめる） */
+  private mbSelectBar(): HTMLElement {
+    const n = Math.max(1, selectedLayerIds(this.project, this.selectedNodeIds).length);
+    const go = (label: string, ic: MobileIconId, act: () => void) => btn("mb-op mb-lop", label, act, icon(ic, 18), txt("", label));
+    const ready = () => this.mbNormalizeSelection(layerDisplayRows(this.project).map((r) => r.id)); // 丸が 1 つなら、それを描く先に
+    const run = (cmd: string) => {
+      // 選びはそのまま・シートを閉じて絵が見える形にする
+      ready();
+      this.mbClosePanel();
+      this.runCoreCommand(cmd);
+    };
+    const acts = h(
+      "div",
+      "mb-lops",
+      go(mt("mb.layer.move.btn"), "move", () => run("tool.move")),
+      go(t("ed.tool.transform.label"), "transform", () => run("tool.transform")),
+      go(mt("mb.timeline.wobble.btn"), "wobble", () => {
+        ready();
+        void this.mbWobbleAsk();
+      }),
+      go(mt("mb.layer.selectEnd.btn"), "close", () => this.mbEndSelect())
+    );
+    return h("div", "mb-lbar mb-lbar-sel", h("div", "mb-lscroll", txt("mb-lcount", mt("mb.layer.selected.label", { n })), acts));
+  }
+
+  /** 貼り付け・重ね貼りの札の字（2 コマ以上の範囲を選んでいれば PC と同じ「→ コマ a〜b」） */
+  private mbPasteLabels(): { paste: string; over: string } {
+    const range = pasteRange(this.rangeSel, this.project.frames.length);
+    return range
+      ? { paste: t("ed.layerclip.pasteToFrames.btn", { from: range.a + 1, to: range.b + 1 }), over: t("ed.layerclip.pasteOverToFrames.btn", { from: range.a + 1, to: range.b + 1 }) }
+      : { paste: t("ed.layerclip.paste.btn"), over: t("ed.layerclip.pasteOver.btn") };
+  }
+
+  /** ★V252a (A-282): 一覧の下の、選んでいるレイヤー（フォルダ）への操作。どれもコアの今の口を呼ぶだけ。
+   *  使えないものは薄くする（押すとコアが理由を知らせる。aria-disabled は押しを通さないので使わない） */
+  private mbLayerActions(cur: LayerDef | null, folder: LayerFolder | null): HTMLElement {
+    const run = (act: () => unknown) => void Promise.resolve(act()).then(() => this.mbRerender());
+    const op = (cls: string, label: string, ic: MobileIconId, act: () => unknown, off = false) =>
+      btn(`mb-op mb-lop ${cls}${off ? " mb-off" : ""}`, label, () => run(act), icon(ic, 18), txt("", label));
+    const tog = (cls: string, label: string, ic: MobileIconId, on: boolean, act: () => unknown) => {
+      const b = op(`mb-ltog ${cls}${on ? " mb-on" : ""}`, label, ic, act);
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+      return b;
+    };
+    const toggles: HTMLElement[] = [];
+    if (folder) toggles.push(tog("mb-llock", mt("mb.layer.lock.btn"), "lock", folder.locked === true || ancestorLocked(this.project, folder.parent), () => this.toggleFolderLock(folder.id)));
+    else if (cur) {
+      toggles.push(
+        tog("mb-lclip", mt("mb.layer.clip.btn"), "clip", cur.clip === true, () => this.toggleLayerClipping(cur.id)),
+        tog("mb-llock", mt("mb.layer.lock.btn"), "lock", cur.locked === true || ancestorLocked(this.project, cur.parent), () => this.toggleLayerLock(cur.id)),
+        tog("mb-lshared", mt("mb.layer.shared.btn"), "pin", cur.shared === true, () => this.toggleLayerShared(cur.id)),
+        tog("mb-ltint", mt("mb.layer.colorShort.btn"), "display", layerColorAt(this.project, this.frameIndex, cur) !== null, () => this.mbLayerColor(cur.id))
+      );
+    }
+    const clip = this.layerClip;
+    const names = this.mbPasteLabels();
+    const copies = [
+      op("mb-lcopy", mt("mb.layer.copy.btn"), "copyprev", () => this.copyLayerFrame()),
+      op("mb-lcut", mt("mb.layer.cut.btn"), "cut-to-layer", () => this.cutLayerFrame()), // V251a (A-281): 順の指定は無し＝コピーの隣
+      op("mb-lpaste", names.paste, "import", () => this.pasteLayerFrame(), !clip),
+      op("mb-lpasteover", names.over, "merge-down", () => this.pasteLayerOverFrame(), !clip),
+      op("mb-lpastenew", mt("mb.layer.pasteNew.btn"), "add", () => this.pasteLayerToNew(), !clip),
+      op("mb-lpasteall", t("ed.layerclip.pasteAll.btn"), "layers", () => this.pasteLayerAllFrames(), !clip),
+    ];
+    const index = cur ? this.project.layerDefs.findIndex((l) => l.id === cur.id) : -1;
+    const last = folder
+      ? [op("mb-ldelete mb-warn", t("ed.layer.folderDelete.title"), "trash", () => this.deleteFolder(folder.id))]
+      : [
+          op("mb-lmerge", mt("mb.layer.mergeDown.btn"), "merge-down", () => this.mergeLayerDown(), index <= 0),
+          op("mb-ldelete mb-warn", mt("mb.layer.remove.btn"), "trash", () => this.deleteLayer(), this.project.layerDefs.length <= 1),
+        ];
+    return h("div", "mb-lbar", h("div", "mb-lscroll", h("div", "mb-lops mb-ltogs", ...toggles), h("div", "mb-lops", ...copies, ...last)));
+  }
+
+  /** レイヤーの行（目・サムネ・名前と印・［⋯］。左へすべらせると統合と削除） */
+  private mbLayerRow(r: LayerListRow, order: string[], marks: RowMarks | null): HTMLElement | null {
     const ld = this.project.layerDefs.find((l) => l.id === r.id);
     if (!ld) return null;
-    const active = ld.id === this.activeLayerId && !this.selectedFolderId;
-    const row = h("div", `mb-lrow${active ? " mb-active" : ""}${!active && this.selectedNodeIds.has(ld.id) ? " mb-sel" : ""}`);
+    const selecting = this.mbSelecting;
+    const active = ld.id === this.activeLayerId && (selecting || !this.selectedFolderId);
+    const row = h("div", `mb-lrow${active ? " mb-active" : ""}${(selecting || !active) && this.selectedNodeIds.has(ld.id) ? " mb-sel" : ""}`);
     const eye = btn("mb-eye", mt("mb.layer.visible.title"), () => {
       this.toggleLayerVisible(ld);
       this.mbRerender();
@@ -3544,16 +3921,12 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     thumb.width = 104;
     thumb.height = 82;
     this.mbPaintLayerThumb(thumb, ld.id);
-    const name = txt("mb-lname", ld.name);
-    const body = btn("mb-lbody", ld.name, () => {
-      if (this.activeLayerId === ld.id && !this.selectedFolderId) this.mbLayerMenu(ld.id);
-      else {
-        this.selectLayerRow(ld.id, "layer", { ctrlOrMeta: false, shift: false, primary: false }, order);
-        this.mbRerender();
-      }
-    }, thumb, name, ld.shared ? icon("pin", 16) : null);
+    const { el: marksEl, words } = this.mbMarksOf(marks, selecting && active);
+    const name = h("span", "mb-lnamecol", txt("mb-lname", ld.name), marksEl);
+    const body = btn("mb-lbody", words.length ? mt("mb.layer.rowNote.title", { name: ld.name, marks: words.join(mt("mb.layer.markSep.label")) }) : ld.name, () => this.mbRowTap(ld.id, "layer", order), thumb, name);
     bindHold(body, {
       swipe: (dx) => {
+        if (selecting) return;
         if (dx < 0) row.classList.add("mb-swiped");
         else row.classList.remove("mb-swiped");
       },
@@ -3571,16 +3944,29 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
         void this.deleteLayer().then(() => this.mbRerender());
       }, txt("", mt("mb.layer.remove.btn")))
     );
-    row.append(eye, body, acts);
+    if (selecting) row.append(this.mbCheckBtn(ld.id, ld.name, "layer", order), eye, body);
+    else row.append(eye, body, this.mbRowMore(ld.id, "layer", ld.name, order), acts);
     bindScroll(row, this.mbBoxOf(this.mbEl.panel, "y"), "y"); // ★V223 (F-1): 行のどこからでもパネルを送れる
     return row;
   }
 
-  /** ★V222 (UI §5-5): フォルダの行（目・開閉の印・フォルダの絵・名前）。いまのフォルダの行をもう一度押すとフォルダのメニュー */
+  /** ★V252a: 行の右の端の［⋯］（その行を選んで、そのメニューを開く） */
+  private mbRowMore(id: string, kind: "layer" | "folder", name: string, order: string[]): HTMLElement {
+    return btn("mb-eye mb-lmore", mt("mb.layer.menu.title", { name }), () => {
+      // 選んでいるフォルダをもう一度選ぶと「フォルダを選んでいない」に切り替わるので、選び直さない
+      if (!(kind === "folder" && this.selectedFolderId === id)) this.selectLayerRow(id, kind, { ctrlOrMeta: false, shift: false, primary: false }, order);
+      this.mbSyncPhLayer();
+      if (kind === "folder") this.mbFolderMenu(id);
+      else this.mbLayerMenu(id);
+    }, icon("more", 20));
+  }
+
+  /** ★V222 (UI §5-5): フォルダの行（目・開閉の印・フォルダの絵・名前と印・［⋯］）。いまのフォルダの行をもう一度押すとフォルダのメニュー */
   private mbFolderRow(r: LayerListRow, order: string[]): HTMLElement | null {
     const f = this.folderById(r.id);
     if (!f) return null;
-    const active = this.selectedFolderId === f.id;
+    const selecting = this.mbSelecting;
+    const active = !selecting && this.selectedFolderId === f.id;
     const row = h("div", `mb-lrow mb-frow${active ? " mb-active" : ""}${!active && this.selectedNodeIds.has(f.id) ? " mb-sel" : ""}`);
     const eye = btn("mb-eye", mt("mb.layer.visible.title"), () => {
       this.toggleFolderVisible(f);
@@ -3591,15 +3977,12 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
       this.mbRerender();
     }, icon(f.collapsed ? "chev-right" : "chev-down", 20));
     fold.setAttribute("aria-expanded", f.collapsed ? "false" : "true");
-    const body = btn("mb-lbody", f.name, () => {
-      if (this.selectedFolderId === f.id) this.mbFolderMenu(f.id);
-      else {
-        this.selectLayerRow(f.id, "folder", { ctrlOrMeta: false, shift: false, primary: false }, order);
-        this.mbRerender();
-      }
-    }, icon("folder", 24), txt("mb-lname", f.name), f.locked ? icon("pin", 16) : null);
+    const lock = folderLock(this.project, f);
+    const { el: marksEl, words } = this.mbMarksOf(lock ? { clip: null, lock, shared: false, color: null } : null, false);
+    const body = btn("mb-lbody", words.length ? mt("mb.layer.rowNote.title", { name: f.name, marks: words.join(mt("mb.layer.markSep.label")) }) : f.name, () => this.mbRowTap(f.id, "folder", order), icon("folder", 24), h("span", "mb-lnamecol", txt("mb-lname", f.name), marksEl));
     bindHold(body, this.mbRowHold(f.id, "folder"));
-    row.append(eye, fold, body);
+    if (selecting) row.append(this.mbCheckBtn(f.id, f.name, "folder", order), eye, fold, body);
+    else row.append(eye, fold, body, this.mbRowMore(f.id, "folder", f.name, order));
     bindScroll(row, this.mbBoxOf(this.mbEl.panel, "y"), "y");
     return row;
   }
@@ -3622,7 +4005,7 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
         const v = await askName({ title: mt("mb.layer.rename.btn"), label: t("ed.layer.folderName.msg"), value: f.name, okLabel: mt("mb.rename.ok.btn") });
         if (v !== null && this.folderById(f.id) === f) this.renameFolder(f, v);
       }),
-      item(mt("mb.layer.lock.btn"), "pin", () => this.toggleFolderLock(f.id)),
+      item(mt("mb.layer.lock.btn"), "lock", () => this.toggleFolderLock(f.id)),
       this.mbSlider(mt("mb.layer.opacity.label"), 0, 100, Math.round((f.opacity ?? 1) * 100), (v) => {
         if (opBefore === null) opBefore = f.opacity;
         this.setFolderOpacityLive(f, v);
@@ -3727,8 +4110,7 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     this.mbLayerMenuId = id;
     queueMicrotask(() => this.mbSheetDress());
     // ★V223 (F-6): 2 コマ以上の範囲を選んでいれば、貼り付けの札の字を PC と同じ「貼り付け → コマ a〜b」にする（中身はコアのまま）
-    const range = pasteRange(this.rangeSel, this.project.frames.length);
-    const pasteLabel = range ? t("ed.layerclip.pasteToFrames.btn", { from: range.a + 1, to: range.b + 1 }) : t("ed.layerclip.paste.btn");
+    const names = this.mbPasteLabels();
     const item = (label: string, ic: MobileIconId, act: () => unknown) =>
       btn("mb-row", label, () => {
         void Promise.resolve(act()).then(() => this.mbRerender());
@@ -3739,11 +4121,13 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
         const v = await askName({ title: mt("mb.layer.rename.btn"), label: t("ed.layer.name.msg"), value: ld.name, okLabel: mt("mb.rename.ok.btn") });
         if (v !== null && this.project.layerDefs.includes(ld)) this.renameLayer(ld, v);
       }),
-      item(mt("mb.layer.lock.btn"), "pin", () => this.toggleLayerLock(ld.id)),
+      item(mt("mb.layer.lock.btn"), "lock", () => this.toggleLayerLock(ld.id)),
       item(mt("mb.layer.color.btn"), "display", () => this.mbLayerColor(ld.id)),
-      item(mt("mb.layer.clip.btn"), "layers", () => this.toggleLayerClipping(ld.id)),
+      item(mt("mb.layer.clip.btn"), "clip", () => this.toggleLayerClipping(ld.id)),
       item(t("ed.layerclip.copy.btn"), "copyprev", () => this.copyLayerFrame()),
-      item(pasteLabel, "import", () => this.pasteLayerFrame()),
+      item(t("ed.layerclip.cut.btn"), "cut-to-layer", () => this.cutLayerFrame()), // V251a (A-281)
+      item(names.paste, "import", () => this.pasteLayerFrame()),
+      item(names.over, "merge-down", () => this.pasteLayerOverFrame()),
       item(t("ed.layerclip.pasteNew.btn"), "add", () => this.pasteLayerToNew()),
       item(t("ed.layerclip.pasteAll.btn"), "layers", () => this.pasteLayerAllFrames())
     );
@@ -3758,6 +4142,8 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     const f = this.project.frames[this.frameIndex];
     const ctx = cv.getContext("2d");
     if (!ctx) return;
+    // ★V252a: 下は作品の紙の色（画面の地の色だと、ダークで黒い線が見えない。紙が透明なら editor.css の地のまま）
+    cv.style.background = (f?.paper && this.project.colorTable[f.paper]) || "";
     // ★V241k (D-M3-35): 眠っていれば白のままにして印を立てる（前のコマの絵を残さない・窓を起こし終えたら描き直す）
     if (this.mbNowAsleep()) {
       ctx.clearRect(0, 0, cv.width, cv.height);
@@ -3834,10 +4220,13 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
         }, icon(d.icon, 26), txt("", t(d.labelKey))));
       }
       el.append(row);
+      // ★V252a (A-282): 登録したマイ柄（PC のペンの種類の一覧と同じ）
+      if (this.customTones.length) el.append(...this.mbCustomTones("pen"));
     } else if (tl === "brush" || tl === "eraser") {
       if (tl === "eraser") el.append(this.mbSwitch(t("ed.eraser.allLayers.label"), this.eraseAllOn(), () => this.setEraseAllLayers(!this.eraseAllOn())));
       el.append(txt("mb-sub", tl === "brush" ? t("ed.tone.head.brush.label") : t("ed.tone.head.eraser.label")));
       el.append(this.mbToneGrid(tl === "brush" ? "brush" : "eraser", tl === "brush" ? this.brushToneId : this.eraserToneId));
+      el.append(...this.mbCustomTones(tl === "brush" ? "brush" : "eraser"));
     }
     el.append(txt("mb-sub mb-split", mt("mb.feel.head.label")));
     el.append(this.mbSwitch(t("ed.feel.pressure.label"), this.pressureEnabled, () => {
@@ -3864,21 +4253,89 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
         this.mbRerender();
       });
       const cv = document.createElement("canvas");
-      cv.width = 24;
-      cv.height = 24;
-      const ctx = cv.getContext("2d")!;
-      ctx.fillStyle = this.mbInk();
-      for (let y = 0; y < 24; y++)
-        for (let x = 0; x < 24; x++) {
-          const tile = tone.tile;
-          const side = tile ? Math.round(Math.sqrt(tile.length)) : 1;
-          const on = !tile || tile[(y % side) * side + (x % side)];
-          if (on) ctx.fillRect(x, y, 1, 1);
-        }
+      // ★V246f (部B・A-223): PC の見本（kindShared.ts の paintDotPreview）と同じ決まり＝1 ドットは物理の画素の整数 k＝max(1, round(密度))・
+      //  canvas の中は物理の画素・CSS の大きさは物理の画素 ÷ 密度（等倍に貼る＝伸ばさない）。密度が変わったら描き直す。密度 2・3 では今までと同じ画素
+      const paint = () => this.mbPaintToneDots(cv, tone.tile);
+      paint();
+      toneRepaint.set(cv, paint);
       b.append(cv);
       grid.append(b);
     }
     return grid;
+  }
+
+  /** ★V252a (A-282): マイ柄の段（見本・いまの柄を消す・コマでずらす・登録した色で塗る）。
+   *  見本は長押しで消す（PC の右クリック）・消す前の確認はコアの deleteCustomTone が出す */
+  private mbCustomTones(mode: "pen" | "brush" | "fill" | "eraser"): HTMLElement[] {
+    const out: HTMLElement[] = [];
+    const curKey = mode === "pen" ? this.penToneId : mode === "brush" ? this.brushToneId : mode === "fill" ? this.fillToneId : this.eraserToneId;
+    const list = this.customTones;
+    let selected: number | null = null;
+    out.push(txt("mb-sub mb-split", t("ed.tone.custom.head.label")));
+    if (list.length) {
+      const grid = h("div", "mb-tones mb-customs");
+      list.forEach((ct, n) => {
+        const key = customToneKey(ct.id);
+        const on = key === curKey;
+        if (on) selected = ct.id;
+        const b = btn(`mb-tone mb-custom${on ? " mb-on" : ""}`, `${t("ed.tone.custom.head.label")} ${n + 1}`, () => {
+          if (mode === "pen") this.penToneId = key;
+          else this.setToneIdFor(mode, key);
+          this.mbRerender();
+        });
+        b.setAttribute("aria-pressed", on ? "true" : "false");
+        const cv = document.createElement("canvas");
+        const paint = () => this.mbPaintCustomDots(cv, ct);
+        paint();
+        toneRepaint.set(cv, paint);
+        b.append(cv);
+        bindHold(b, { hold: () => void this.deleteCustomTone(ct.id).then(() => this.mbRerender()) });
+        grid.append(b);
+      });
+      out.push(grid);
+    } else out.push(txt("mb-hint", t("ed.tone.custom.empty.hint", { btn: t("ed.sel.registerTone.btn") })));
+    if (selected !== null) {
+      const id: number = selected;
+      out.push(btn("mb-wide mb-full mb-customdel", mt("mb.tone.deleteCustom.btn"), () => void this.deleteCustomTone(id).then(() => this.mbRerender()), icon("trash", 18), txt("", mt("mb.tone.deleteCustom.btn"))));
+    }
+    // 「コマでずらす」は PC と同じく、ペンはマイ柄があるときだけ・「登録した色で塗る」は消しゴムには出さない
+    if (mode !== "pen" || list.length) out.push(this.mbSwitch(t("ed.tone.ditherShift.label"), this.ditherFrameShift, () => this.toggleDitherFrameShift()));
+    if (list.length && mode !== "eraser") out.push(this.mbSwitch(t("ed.tone.custom.colorMode.label"), this.customToneColor, () => this.toggleCustomToneColor()));
+    return out;
+  }
+
+  /** ★V252a: マイ柄の見本 1 つを描く。32×32 ドット・大きさの決まりはトーンの見本と同じ（★V246f の toneDotGeometry） */
+  private mbPaintCustomDots(cv: HTMLCanvasElement, ct: Parameters<typeof customChipColor>[0]): void {
+    const { k, px, css } = toneDotGeometry(window.devicePixelRatio, 32);
+    cv.width = px;
+    cv.height = px;
+    cv.style.width = cv.style.height = `${css}px`;
+    toneDpr = window.devicePixelRatio;
+    const ctx = cv.getContext("2d");
+    if (!ctx) return;
+    for (let y = 0; y < 32; y++)
+      for (let x = 0; x < 32; x++) {
+        ctx.fillStyle = customChipColor(ct, x, y);
+        ctx.fillRect(x * k, y * k, k, k);
+      }
+  }
+
+  /** ★V246f (部B): トーンの見本 1 つを描く。24×24 ドット・1 ドットは物理の画素の整数 k（k＝max(1, round(密度))）・CSS の大きさ＝物理の画素 ÷ 密度 */
+  private mbPaintToneDots(cv: HTMLCanvasElement, tile: ArrayLike<number> | null | undefined): void {
+    const { k, px, css } = toneDotGeometry(window.devicePixelRatio, 24);
+    cv.width = px;
+    cv.height = px;
+    cv.style.width = cv.style.height = `${css}px`;
+    toneDpr = window.devicePixelRatio;
+    const ctx = cv.getContext("2d");
+    if (!ctx) return;
+    ctx.fillStyle = this.mbInk();
+    const side = tile ? Math.round(Math.sqrt(tile.length)) : 1;
+    for (let y = 0; y < 24; y++)
+      for (let x = 0; x < 24; x++) {
+        const on = !tile || tile[(y % side) * side + (x % side)];
+        if (on) ctx.fillRect(x * k, y * k, k, k);
+      }
   }
 
   /** 画面の文字の色（CSS の変数 --ink を読む＝色を直書きしない） */
@@ -4113,6 +4570,7 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
         { label: t("ed.fill.refAll.btn"), on: this.fillRefAll, act: () => this.setFillRefAll(true) },
       ]));
       el.append(txt("mb-sub", t("ed.tone.head.fill.label")), this.mbToneGrid("fill", this.fillToneId));
+      el.append(...this.mbCustomTones("fill"));
     } else if (id === "shape") {
       el.append(head("ed.shape.head.label"));
       el.append(this.mbSeg([
@@ -4198,6 +4656,8 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
           num(t("ed.xform.scaleH.label"), String(Math.round(tr.sy * 100)), (v) => this.setXformScaleInput("y", v))
         )
       );
+      // ★V252a: 回すときの 15° の吸い付き（PC のチェックと同じコアの値）
+      el.append(this.mbSwitch(mt("mb.xform.snap15.label"), this.snap15, () => (this.snap15 = !this.snap15)));
       const peek = btn("mb-wide", t("ed.xform.peek.btn"), () => undefined, txt("", t("ed.xform.peek.btn")));
       bindHold(peek, {});
       peek.addEventListener("pointerdown", () => this.mbPeek(true));
@@ -4367,7 +4827,7 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
         act();
       }, icon(ic, 20), txt("mb-row-label", label)) : disabledBtn("mb-mrow", label, icon(ic, 20), txt("mb-row-label", label));
     el.append(
-      row(mt("mb.more.post.btn"), "post", null),
+      row(mt("mb.more.post.btn"), "post", galleryAvailable() ? () => void postFromEditor() : null),
       row(t("ed.saveAs.btn"), "save", () => this.mbHost?.saveAs()),
       // ★V231 (部C・C-4): 画像（写真から・ファイルから → PC と同じ変換 → コアの配置の口）
       row(mt("mb.more.image.btn"), "camera", () => this.mbImportImage()),
@@ -4718,6 +5178,7 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
       E.panel.style.bottom = `${hh - r.y - r.h}px`;
       E.panel.style.maxHeight = "none";
       E.panel.style.paddingBottom = "";
+      E.panel.style.removeProperty("--mb-pad-b");
       E.island.style.left = `${LOW.side}px`;
       E.island.style.width = `${w - 2 * LOW.side}px`;
       E.island.style.bottom = `${hh - lg.bottom.y + 8}px`;
@@ -4731,10 +5192,13 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
       // 低（横）で書いた左端と幅を消す（消さないと、横を通ったあとの縦のシートが画面の外＝右へ出る）。島も同じ
       E.panel.style.left = E.panel.style.width = "";
       E.island.style.left = E.island.style.width = "";
-      if (!this.mbSheetPull) E.panel.style.top = `${r.y}px`;
+      // ★V252a: レイヤーのパネルの半分は、一覧が 3 行見える高さを下限にする（mbSheetHalfY）
+      if (!this.mbSheetPull) E.panel.style.top = `${this.mbSheetMode === "full" ? r.y : this.mbSheetHalfY(g)}px`;
       E.panel.style.bottom = "0px";
       E.panel.style.maxHeight = "none";
       E.panel.style.paddingBottom = `${safe.bottom + 12}px`;
+      // ★V252a: レイヤーの操作の段は安全域の上の余白の分も下に残す（下に一覧がのぞかないように）
+      E.panel.style.setProperty("--mb-pad-b", `${safe.bottom + 12}px`);
       return;
     }
     const top = this.mbIslandTop();
@@ -5017,6 +5481,8 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
   }
   protected override buildToolOptions(): void {
     this.mbRerender();
+    // ★V245y: 画像の配置と貼り付けは、変形を始めても updateXformBadge() を呼ばない＝絵の上の［確定］［やめる］が、向きを変えるまで出なかった
+    if (this.xformActive) this.mbPlaceDecide();
   }
   protected override updateToolButtons(): void {
     this.mbRoot?.querySelectorAll(".mb-left .mb-tool, .mb-toolrow .mb-tool[data-tool]").forEach((b) => b.classList.toggle("mb-on", (b as HTMLElement).dataset.tool === this.tool));
@@ -5243,7 +5709,9 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
   }
   protected override syncPasteRangeLabel(): void {
     // ★V223 (F-6): レイヤーのメニューを出していれば、貼り付けの札の字を今の範囲で直す
-    if (this.mbPanel === "layer" && this.mbLayerMenuId && !this.mbEl.panel.hidden) this.mbLayerMenu(this.mbLayerMenuId);
+    if (this.mbPanel !== "layer" || this.mbEl.panel.hidden) return;
+    if (this.mbLayerMenuId) this.mbLayerMenu(this.mbLayerMenuId);
+    else this.mbRenderPanel();
   }
   protected override revealLayerClip(): void {
     if (this.mbPanel === "layer") this.mbRenderPanel();
@@ -5306,6 +5774,16 @@ export class MobileEditor extends EditorCore<CoreCallbacks, null> {
     const a = this.project?.audio;
     const sound = playing && !!a && (!!a.bgm || a.se.length > 0);
     playbackSession(sound);
+    // ★V245v (A-267): 音の用意の記録と、曲が読めない・音の時計が進まないときの手当て（音の用意より前に 1 回だけ付ける）
+    if (playing && !this.mbAudioWatched) {
+      this.mbAudioWatched = true;
+      watchPlayback(this.audioPreview, {
+        log: (l) => this.cb.appendLog?.(l),
+        notice: (k) => showToast(mt(k === "bgm" ? "mb.audio.bgmFailed.msg" : "mb.audio.silent.msg")),
+        alive: () => this.mounted && this.playing,
+        retry: () => void this.startPlayback(),
+      });
+    }
     // ★V241k (A-212 の E-4): 島と操作パネルには作品の名前と「メモアニマ」（そこから止めると再生も止まる）・止めたら消す
     nowPlaying(sound ? this.mbTitle() : null, () => {
       if (this.playing) this.stopPlayback();

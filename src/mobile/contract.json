@@ -32,6 +32,7 @@
     { "name": "mobile_delete_album", "body": "args", "args": { "album": "A" }, "argsType": "AlbumArgs", "returns": "null" },
     { "name": "mobile_recoverable_list", "body": "none", "returns": "RecoverableItem[]" },
     { "name": "mobile_recover", "body": "args", "args": { "album": "A", "name": "作品.memoanima" }, "argsType": "WorkArgs", "returns": "WorkPlace" },
+    { "name": "mobile_log_export", "body": "args", "args": { "name": "memoanima-log-20261224-010203" }, "argsType": "LogExportArgs", "returns": "string" },
     { "name": "mobile_io_cleanup", "body": "args", "args": { "startup": true }, "argsType": "IoCleanupArgs", "returns": "iotmp::Cleaned" },
     { "name": "mobile_out_begin", "body": "args", "args": { "ext": "mp4" }, "argsType": "OutBeginArgs", "returns": "string" },
     { "name": "mobile_out_write", "body": "args", "args": { "tag": "0123456789abcdef", "position": 0, "data": "AAAA" }, "argsType": "OutWriteArgs", "returns": "null" },
@@ -66,7 +67,8 @@
     { "name": "mobile_read_begin", "args": { "kind": "work", "album": "A", "name": "作品.memoanima" }, "argsType": "ReadBeginArgs", "returns": "ReadHandle" },
     { "name": "mobile_read_slice", "args": { "download": "0123456789abcdef0123456789abcdef", "offset": 0, "len": 4 }, "argsType": "ReadSliceArgs", "returns": "raw" },
     { "name": "mobile_read_end", "args": { "download": "0123456789abcdef0123456789abcdef" }, "argsType": "DownloadArgs", "returns": "null" },
-    { "name": "mobile_move_task_to_back", "args": null, "argsType": "None", "returns": "null" }
+    { "name": "mobile_move_task_to_back", "args": null, "argsType": "None", "returns": "null" },
+    { "name": "mobile_open_external", "args": { "which": "terms" }, "argsType": "OpenExternalArgs", "returns": "null" }
   ],
   "types": {
     "SaveResult": ["fingerprint", "album", "name", "oursMoved", "keptCopies", "recordLeft"],
@@ -198,5 +200,13 @@
   "dirs": {
     "sessions": "autosave/sessions",
     "evac": "save-evac"
+  },
+  "galleryApp": {
+    "_": "V245 (A-2): iOS のアプリの中のギャラリー。Tauri の頁に付けた WebKit の口 mbGallery（Rust の命令ではない・commands には足さない）が受ける操作の一覧。ios-extra/MAGallery.m の allowed と src/mobileApp/gallery/galleryScreen.ts の send(...) が同じ一覧でなければ scripts/v245_smoke.ts が赤。口は Tauri の頁の main frame だけを受け（origin は Tauri の頁と同じ）、一覧に無い操作は {ok:false,error:refused} で断る",
+    "handler": "mbGallery",
+    "frame": "main",
+    "origin": "app-page",
+    "refuse": "refused",
+    "ops": ["show", "rect", "hide", "back", "forward", "reload", "stop", "share", "plan", "receiveGo", "receiveDone"]
   }
 }

@@ -10,6 +10,7 @@
 //  画面を出すたびに Rust に聞く（ここでは覚えない・localStorage などに場所も状態も書かない）。
 // ★断りの文はそのまま出さない（決まった値ならその値・それ以外は「できなかった（詳しくはログ）」＝W-10・V202 §12 の 18）。
 // ★i18n の検査の一覧（m1201 の SCANNED）には入れない（日本語だけの開発用の画面）。
+import { installAudProbe } from "./audProbe";
 import { compositeFrame, presentToCanvas } from "../../editor/render";
 import { allocIndexBuf, ensureColor, makeEmptyFrame, newLayerId, PIXELS, UGO_COLORS, W, H, type Project } from "../../editor/model";
 import { strokeSegment, type PenOptions } from "../../editor/raster";
@@ -771,7 +772,11 @@ function v221View(): HTMLElement {
       // ★V225 (M-2c): 本物のライブラリ（library/libraryScreen.ts）へ。確かめ画面の道具（数え・記録）は口で渡す＝印の無いビルドには入らない
       const { startLibrary } = await import("../library/libraryScreen");
       const { attachDevTools, logLibrary, attachLibraryDev } = await import("./devTools");
-      const log = (l: string) => lc(`log ${l}`);
+      // ★V245y: 印なしのビルドは [audio]・[image] の行が書き出しの記録（memoanima.log）に入る。確かめ版も同じ行を両方へ書く（実機で書き出して読めるように）
+      const log = (l: string) => {
+        lc(`log ${l}`);
+        if (/^\[(audio|image|mem)\]/.test(l)) void port.logAppend(l).catch(() => {});
+      };
       inDevList = true;
       root.replaceChildren();
       root.className = "";
@@ -810,6 +815,11 @@ export async function startDevcheck(el: HTMLElement, b: BootResult): Promise<voi
   document.head.append(st);
   bootLines = describeBoot(b.init, b.resumed);
   lc(`start os=${b.info.os}`);
+  try {
+    installAudProbe(lc); // ★V245v (A-267): 音の記録
+  } catch (e) {
+    lc(`[V245v aud] install failed ${String((e as Error)?.message ?? e).slice(0, 200)}`);
+  }
   await watchLifecycle({
     suspend: (from) => {
       lc(`suspended from=${from}`);

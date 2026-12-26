@@ -15,7 +15,34 @@ import { setTapObserver } from "../ui/tap";
 /** ★V227 (X-1): 開発用の札は、箱が出ている間も押せるまま（箱の写しと当たりを数えるため） */
 function devAppend(el: HTMLElement): void {
   keepLive(el);
+  el.classList.add("mb-devtool");
   document.body.append(el);
+  devSwitch();
+}
+
+/** ★V245y: 開発用の札が実機の確かめで画面の部品に重なるので、左の端の小さい［札］でまとめて隠す／出す（選んだ方は次の起動も同じ）。
+ *  隠している間も札の中身は動いている（記録は続く） */
+function devSwitch(): void {
+  if (document.getElementById("v245y-devswitch")) return;
+  const root = document.documentElement;
+  const st = document.createElement("style");
+  st.textContent = "html.mb-devtool-off .mb-devtool{display:none !important}";
+  document.head.append(st);
+  const b = document.createElement("button");
+  b.id = "v245y-devswitch";
+  b.ariaLabel = "v245y-devswitch";
+  b.textContent = "札";
+  b.setAttribute("data-own-input", "");
+  b.setAttribute("style", "position:fixed;left:0;top:47%;z-index:10000;width:18px;height:30px;padding:0;margin:0;font:10px monospace;opacity:.35");
+  const set = (off: boolean) => {
+    root.classList.toggle("mb-devtool-off", off);
+    b.style.opacity = off ? ".2" : ".6";
+    localStorage.setItem("mb-devtool-off", off ? "1" : "0");
+  };
+  b.addEventListener("click", () => set(!root.classList.contains("mb-devtool-off")));
+  keepLive(b);
+  document.body.append(b);
+  set(localStorage.getItem("mb-devtool-off") === "1");
 }
 
 export interface DevToolsDeps {
@@ -74,6 +101,8 @@ export function attachLibraryDev(d: DevToolsDeps): void {
   add("lang", () => void devNextLang(d));
   add("liblangs", () => void devLibrarySweep(d));
   add("libsizes", () => void devLibrarySizes(d));
+  add("topsweep", () => void devTopSweep(d));
+  add("notehit", () => devNoteHit(d));
   // ★V241g (D-M3-30): 作品の札を長押しして運ぶ（本物の出来事の道＝globalInput → bindHold → dragStart・dragMove・dragEnd）。
   //  シミュレーターの指は長押しのまま止めておけないので、確かめ画面の印のビルドだけ、出来事を組んで流す。
   //  drag＝運び始めて 8 秒止める（写しのため）→ やめる（pointercancel＝何もしない）／dragmv＝落とし先の一覧の別のアルバムへ運んで離す（移る）／
@@ -83,12 +112,22 @@ export function attachLibraryDev(d: DevToolsDeps): void {
   add("dragout", () => void devDrag(d, "out"));
   // ★V241j (A-1): 出来事の列を記録する（本物の指＝XCUITest の長押しと運ぶ）。押すたびに入／切。記録は種類・時刻・座標だけ（名前は書かない）
   add("evrec", () => devEvRec(d));
+  // ★V245f (A-156・部D): 描く画面の指の記録。1 回の接触（全部の指が離れるまで）ごとに 1 行＝指の数・最初の指から最後の指まで・最後の指から全部離れるまで・指ごとの動いた量・
+  //  見えている倍率と位置が変わったか。作品名・パスは書かない。押すたびに入／切
+  add("fing", () => devFingers(d));
   // ★V241j (A-2 の試し): 直し①〜③を印のビルドで入／切して試す（製品の直しを選ぶため・押すたびに入／切）
   add("fx1", () => devFx(d, 1));
   add("fx2", () => devFx(d, 2));
   add("fx3", () => devFx(d, 3));
   add("fx4", () => devFx(d, 4));
   add("fx5", () => devFx(d, 5));
+  // ★V245f (部A の④): ギャラリーの受け取りの問いに答えない切り替え（押すたびに入／切）
+  let noans = false;
+  add("noans", () => {
+    noans = !noans;
+    void import("../gallery/galleryScreen").then((m) => m.galleryNoAnswer(noans));
+    d.log(`[V245f dev] noans ${noans ? "on" : "off"}`);
+  });
   devAppend(box);
 }
 
@@ -200,6 +239,134 @@ function devFx(d: DevToolsDeps, n: 1 | 2 | 3 | 4 | 5): void {
   }
   d.log(`[V241j fx] ${n} on`);
   doneTag("v241j-fx", Object.entries(fxOn).filter(([, v]) => v).map(([k]) => k).join("") || "-");
+}
+
+/** ★V245f (A-156・部D): 描く画面の指の記録（1 回の接触ごとに 1 行）。受け身の受け手（何も止めない＝記録が振る舞いを変えない） */
+let fingRec: (() => void) | null = null;
+function devFingers(d: DevToolsDeps): void {
+  if (fingRec) {
+    fingRec();
+    fingRec = null;
+    d.log("[V245f fing] rec off");
+    return;
+  }
+  interface C { id: number; down: number; up: number; x0: number; y0: number; mv: number; kind: string }
+  // ★V245l (部A): 絵の動きの時刻つきの記録。ジェスチャーの呼び（g:start／move／end／revert）・絵の場所の変化（A）・倍率と位置の変化（V）を、指の出来事（d／u）と並べる
+  type EdLike = { mbView?: { scale: number; x: number; y: number; rotationDeg: number } | null; mbGesture?: (g: { phase: string }) => void; mbPhAreaChanged?: (a: boolean) => void };
+  const evs: Array<[number, string]> = [];
+  const edNow = () => (currentScreen()?.editor as unknown as EdLike | undefined);
+  const unwrap: Array<() => void> = [];
+  const note = (s: string) => {
+    evs.push([Math.round(performance.now()), s]);
+    if (evs.length > 400) evs.splice(0, evs.length - 400);
+  };
+  {
+    const ed = edNow();
+    if (ed) {
+      if (typeof ed.mbGesture === "function") {
+        const o = ed.mbGesture;
+        ed.mbGesture = function (this: unknown, g: { phase: string }) {
+          // 振り分け層が見ている指の動き（moved＝始めからの最大の距離）・位置と始めの位置の差・役を、start のときだけ添える
+          let extra = "";
+          if (g.phase === "start") {
+            const rt = (ed as unknown as { mbRouter?: { contacts?: Map<number, { moved: number; x: number; y: number; x0: number; y0: number; role: string; kind: string }> } }).mbRouter;
+            const cs = rt?.contacts ? [...rt.contacts.values()] : [];
+            extra = `(${cs.map((c) => `${c.role}/${c.kind}/m${Math.round(c.moved)}/d${Math.round(Math.hypot(c.x - c.x0, c.y - c.y0))}`).join(",")})`;
+          }
+          note(`g:${g.phase}${extra}`);
+          return o.call(this, g);
+        };
+        unwrap.push(() => (ed.mbGesture = o));
+      }
+      if (typeof ed.mbPhAreaChanged === "function") {
+        const o = ed.mbPhAreaChanged;
+        ed.mbPhAreaChanged = function (this: unknown, a: boolean) {
+          note("A");
+          return o.call(this, a);
+        };
+        unwrap.push(() => (ed.mbPhAreaChanged = o));
+      }
+    }
+  }
+  let lastV = "";
+  let rafId = 0;
+  const poll = () => {
+    const v = edNow()?.mbView;
+    const k = v ? `${v.scale.toFixed(3)},${Math.round(v.x)},${Math.round(v.y)},${Math.round(v.rotationDeg)}` : "-";
+    if (k !== lastV) {
+      if (lastV) note(`V:${k}`);
+      lastV = k;
+    }
+    rafId = requestAnimationFrame(poll);
+  };
+  rafId = requestAnimationFrame(poll);
+  let cur: C[] = [];
+  let live = 0;
+  let layout0 = "";
+  let layoutUp: string | null = null;
+  let tPrev = 0;
+  const lay = () => {
+    const sc = currentScreen();
+    return sc ? sc.editor.mbDebugLayout() : "none";
+  };
+  const onP = (e: PointerEvent) => {
+    const now = Math.round(performance.now());
+    if (e.type === "pointerdown") {
+      if (live === 0) {
+        cur = [];
+        layoutUp = null;
+        layout0 = lay();
+      }
+      live++;
+      note("d");
+      cur.push({ id: e.pointerId, down: now, up: -1, x0: e.clientX, y0: e.clientY, mv: 0, kind: "" });
+    } else if (e.type === "pointermove") {
+      const c = cur.find((q) => q.id === e.pointerId);
+      if (c) c.mv = Math.max(c.mv, Math.round(Math.hypot(e.clientX - c.x0, e.clientY - c.y0)));
+    } else if (e.type === "pointerup" || e.type === "pointercancel") {
+      const c = cur.find((q) => q.id === e.pointerId);
+      if (c && c.up < 0) note("u");
+      // ★V245l (部A): 最初の指が離れる直前の姿（まだ指が触れている間に絵が動いたか／離したあとの配置の替わりかを分ける）
+      if (c && c.up < 0 && layoutUp === null) layoutUp = lay();
+      if (c && c.up < 0) {
+        c.up = now;
+        live = Math.max(0, live - 1);
+        if (e.type === "pointercancel") c.kind = "cancel";
+      }
+      if (live === 0 && cur.length) {
+        const done = cur;
+        const first = Math.min(...done.map((q) => q.down));
+        const lastDown = Math.max(...done.map((q) => q.down));
+        const lastUp = Math.max(...done.map((q) => q.up));
+        const snapL0 = layout0;
+        const snapUp = layoutUp;
+        setTimeout(() => {
+          const l1 = lay();
+          const changed = l1 !== snapL0 ? 1 : 0;
+          // ★V245l (部A): viewChanged は「何かが変わった」だけで、4 本指のツールの隠す／出す・2 本指の戻すと拡大・移動が見分けられなかった。倍率と位置（view=）・ツールの隠れ（hidden=）・履歴（hist=）・コマ（frame=）を別の列に
+          const pick = (l: string, k: string) => (l.match(new RegExp(`(?:^| )${k}=([^ ]*)`, "g")) ?? []).join("|");
+          const diff = (k: string) => (pick(l1, k) !== pick(snapL0, k) ? 1 : 0);
+          // zoomHeld＝指が触れている間（最初の指が離れる直前まで）に倍率・位置が替わった・zoomAfter＝そのあと（離したあとの配置の替わり）に替わった
+          const lu = snapUp ?? l1;
+          const zoomHeld = pick(lu, "view") !== pick(snapL0, "view") ? 1 : 0;
+          const zoomAfter = pick(l1, "view") !== pick(lu, "view") ? 1 : 0;
+          const evStr = evs.filter(([t]) => t >= first - 30 && t <= lastUp + 340).map(([t, n]) => `${n}@${t - first}`).join(" ");
+          d.log(`[V245f fing] n=${done.length} span=${lastDown - first} tail=${lastUp - lastDown} hold=${lastUp - first} gap=${first - tPrev} mv=${done.map((q) => q.mv).join(",")} cancel=${done.filter((q) => q.kind === "cancel").length} viewChanged=${changed} zoom=${diff("view")} zoomHeld=${zoomHeld} zoomAfter=${zoomAfter} tools=${diff("hidden")} hist=${diff("hist")} frame=${diff("frame")}`);
+          // 長い列は 1 行に収まらない（ログの 1 行の長さに切られる）ので、別の行に分ける
+          for (let i = 0; i < evStr.length; i += 120) d.log(`[V245f fing ev] ${evStr.slice(i, i + 120)}`);
+        }, 350);
+        tPrev = lastUp;
+      }
+    }
+  };
+  const types = ["pointerdown", "pointermove", "pointerup", "pointercancel"];
+  for (const t of types) document.addEventListener(t, onP as EventListener, { capture: true, passive: true });
+  fingRec = () => {
+    for (const t of types) document.removeEventListener(t, onP as EventListener, { capture: true });
+    cancelAnimationFrame(rafId);
+    for (const u of unwrap) u();
+  };
+  d.log("[V245f fing] rec on");
 }
 
 /** ★V241j (A-1): 出来事の列の記録。pointer・touch・dragstart・contextmenu・一覧の scroll と、tap.ts の決め（setTapObserver）を時刻つきでためて、
@@ -444,6 +611,102 @@ async function devLibrarySweep(d: DevToolsDeps): Promise<void> {
   setLang(lang0);
   lib.rebuild();
   doneTag("v225-liblangs-done", lines.join(" "));
+}
+
+/** ★V245c (部D): ギャラリーの枠のお知らせの［開く］（.mb-gal-noteact）の当たりを測る。本物のお知らせは 6 秒で消え、出すにはログインが要るので、
+ *  同じクラスの行を作って（本物の CSS がそのまま掛かる）measureHits で測る。記録は種類と大きさだけ（W-10） */
+function devNoteHit(d: DevToolsDeps): void {
+  const frame = document.createElement("div");
+  frame.className = "mb-gal";
+  frame.style.inset = "120px 0 auto 0"; // 画面の上の端に張り付くと、外へ出る当たりが測れない（画面の外は押せない）
+  const note = document.createElement("div");
+  note.className = "mb-gal-note";
+  const text = document.createElement("span");
+  text.className = "mb-gal-notetext";
+  text.textContent = "note";
+  const act = document.createElement("button");
+  act.className = "mb-gal-noteact";
+  act.setAttribute("data-act", "x");
+  act.textContent = "open";
+  note.append(text, act);
+  frame.append(note);
+  devAppend(frame);
+  const all = measureHits(frame, 9999);
+  const ok = measureHits(frame, 44);
+  const row = all.small[0];
+  d.log(`[V245c dev] notehit measured=${all.measured} covered=${all.covered.length} hit=${row ? `${row.w}x${row.h}` : "-"} visual=${row ? `${row.vw}x${row.vh}` : "-"} small44=${ok.small.length}`);
+  frame.remove();
+}
+
+/** ★V245c (REQ v0.18 §7-1): スマホの上の帯・横の右の列の［ギャラリー］の入り方を、7 言語 × 端末の大きさ × カメラの側（左・右・無し）で数える（確かめ画面の印のビルドだけ）。
+ *  1 つの記録: `形|言語@幅x高さ/カメラ:段|1段目 cw/sw|2段目 cw/sw|3段目 cw/sw|ギャラリー=n(名前の幅)|一覧の上端`。形＝gal（ギャラリーが使える 3 段）／nogal（使えない 2 段＝window.webkit の口を一時的に隠す）。
+ *  はみ出し＝scrollWidth − clientWidth（0 なら入っている）。縦は V245b と同じ答えになることだけ見るので 2 つの大きさだけ */
+async function devTopSweep(d: DevToolsDeps): Promise<void> {
+  const { LANGS, setLang, getLang } = await import("../../i18n");
+  const lib = libraryDev();
+  d0 = d;
+  const lang0 = getLang();
+  type Safe = { top: number; bottom: number; left: number; right: number };
+  const LAND: Safe = { top: 0, bottom: 21, left: 59, right: 59 };
+  // [幅, 高さ, 安全域, カメラの側]
+  const SIZES: [number, number, Safe, "left" | "right" | null][] = [
+    [375, 667, { top: 20, bottom: 0, left: 0, right: 0 }, null],
+    [393, 852, { top: 59, bottom: 34, left: 0, right: 0 }, null],
+    [667, 375, { top: 0, bottom: 0, left: 0, right: 0 }, null],
+    ...(["left", "right"] as const).flatMap((c) => [
+      [844, 390, { ...LAND, left: 47, right: 47 }, c],
+      [852, 393, LAND, c],
+      [932, 430, LAND, c],
+      [956, 440, { ...LAND, left: 62, right: 62 }, c],
+    ] as [number, number, Safe, "left" | "right" | null][]),
+  ];
+  // ギャラリーが使えない形を作る（galleryScreen.ts の確かめ画面の印だけの切り替え）
+  const { galleryProbeOff } = await import("../gallery/galleryScreen");
+  const hideGallery = (on: boolean): boolean => {
+    galleryProbeOff(on);
+    return true;
+  };
+  const out: string[] = [];
+  const ov = (e: HTMLElement | null) => (e ? `${e.clientWidth}/${e.scrollWidth}` : "-");
+  for (const form of ["gal", "nogal"] as const) {
+    if (form === "nogal" && !hideGallery(true)) {
+      out.push("nogal:cannot-hide-webkit");
+      break;
+    }
+    for (const l of LANGS) {
+      setLang(l);
+      lib.rebuild();
+      for (const [w, h, safe, cam] of SIZES) {
+        if (form === "nogal" && w < h) continue;
+        setScreenOverride({ w, h }, safe, cam);
+        const r = lib.root();
+        if (r) Object.assign(r.style, { right: "auto", bottom: "auto", width: `${w}px`, height: `${h}px` });
+        window.dispatchEvent(new Event("resize"));
+        await settled();
+        const el = document.querySelector<HTMLElement>(".mb-lib");
+        const q = (sel: string) => el?.querySelector<HTMLElement>(sel) ?? null;
+        const vis = (sel: string) => q(`${sel}:not([hidden])`);
+        const row1 = vis(".mb-plib-row1") ?? q(".mb-lib-top");
+        const row2 = vis(".mb-plib-row2");
+        const bar = vis(".mb-plib-albumbar");
+        const gal = q(".mb-lib-gal");
+        const galN = gal && gal.offsetWidth > 0 ? `${gal.classList.contains("mb-gal-mark") ? "m" : "n"}${Math.round(gal.getBoundingClientRect().width)}` : "-";
+        const shelf = q(".mb-lib-shelf");
+        const grid = q(".mb-lib-grid");
+        const gridTop = shelf && grid ? Math.round(grid.getBoundingClientRect().top - shelf.getBoundingClientRect().top) : -1;
+        out.push(`${form}|${l}@${w}x${h}/${cam ?? "none"}:${el?.dataset.topname ?? "-"}|r1=${ov(row1)}|r2=${ov(row2)}|r3=${ov(bar)}|g=${galN}|top=${gridTop}`);
+      }
+    }
+    if (form === "nogal") hideGallery(false);
+  }
+  setScreenOverride(null);
+  const r = lib.root();
+  if (r) Object.assign(r.style, { right: "", bottom: "", width: "", height: "" });
+  setLang(lang0);
+  lib.rebuild();
+  window.dispatchEvent(new Event("resize"));
+  for (const o of out) d.log(`[V245c dev] top ${o}`);
+  doneTag("v245c-topsweep-done", out.length + " rows");
 }
 
 /** 端末の大きさの表（■4 の表）: 大きさを差し替えて、倍率・段・部品の矩形を記録へ */
@@ -810,15 +1073,38 @@ function devRepaintMeter(sc: WorkScreen): void {
     });
     // ★V241k (E-6): 口（navigator.audioSession）の有無・type・state と、共有の AudioContext の state・currentTime が進むか・作り直した回数
     add3("aud", () => {
-      void Promise.all([import("../ios/audioSession"), import("../../editor/audio")]).then(([AS, AU]) => {
+      void Promise.all([import("../ios/audioSession"), import("../../editor/audio"), import("./audProbe")]).then(([AS, AU, AP]) => {
         const ctx = AU.getAudioCtx();
         const t0 = ctx.currentTime;
         setTimeout(() => {
           const ms = (navigator as { mediaSession?: { playbackState?: string; metadata?: { title?: string } | null } }).mediaSession;
+          deps.log(AP.audLine("button", (ctx.currentTime - t0).toFixed(2))); // ★V245v
           deps.log(`[V241k aud] session=${AS.audioSessionState()} ctx=${ctx.state} t=${t0.toFixed(2)}→${ctx.currentTime.toFixed(2)} reset=${AS.audioResetLog.n}/${AS.audioResetLog.last} media=${ms ? `${ms.playbackState}/${ms.metadata?.title ?? "-"}` : "none"} vis=${document.visibilityState}`);
         }, 500);
       });
     });
+    // ★V245v (部B の (オ)・(カ)・部A の 4): 閉じ始めた直後・あとから作り直して鳴らせるか・わざとメモリを埋める
+    // 下の帯は右へはみ出すので、この 5 つは左端の上に別の入れ物で置く
+    const va = document.createElement("div");
+    va.setAttribute("style", "position:fixed;left:0;top:640px;z-index:9999;display:flex;flex-direction:column;gap:6px;align-items:flex-start");
+    va.className = "mb-ui";
+    devAppend(va);
+    const add4 = (lab: string, act: () => void) => {
+      const b = document.createElement("button");
+      b.textContent = lab;
+      b.ariaLabel = `v245v-${lab}`;
+      b.setAttribute("style", "font:13px monospace;padding:6px;margin:0");
+      b.addEventListener("click", act);
+      va.append(b);
+    };
+    add4("audo", () => void import("./audProbe").then((AP) => AP.audTestClosing(deps.log)));
+    add4("audk", () => void import("./audProbe").then((AP) => AP.audTestResumeLater(deps.log)));
+    for (const k of ["js", "gpu", "off"] as const)
+      add4(`hog-${k}`, () => void import("./audProbe").then((AP) => {
+        const s = AP.audHog(k, deps.log);
+        const b = va.querySelector<HTMLElement>('[aria-label="v245v-hog-off"]');
+        if (b) b.textContent = `hog-off(${s})`;
+      }));
     // ★V241k (部G・調べるだけ): ピクチャーインピクチャーの試し。pip1＝絵の canvas の captureStream を video に流す／pip2＝試しの絵を MP4（音つき）にして video で流す／
     //  bg＝裏にいる間にタイマーと requestAnimationFrame が動くか（裏に回る前に押す・戻ったら記録）
     const pipVideo = (): HTMLVideoElement => {
@@ -906,6 +1192,213 @@ function devRepaintMeter(sc: WorkScreen): void {
         v.loop = true;
         void tryPip(v, "pip2");
       })();
+    });
+    // ★V245p (A-214・測るだけ): ピクチャーインピクチャーの試しの続き（V241k では書き出しを待ったあとで「押した中」が切れた）。
+    //  pp48／pp500／pp5000（音つき）・ppNA（音なし 48）＝先に MP4 を作って video に入れておく（準備・作る時間と画面が止まった最長を記録）→
+    //  ppGo1＝押した中で play() と requestPictureInPicture()／ppGo2＝押した中で webkitSetPresentationMode／ppFs＝全画面（webkitEnterFullscreen）で再生
+    //  → ホームへ出る／ppCap＝canvas の captureStream をもう一度／ppInfo＝いまの姿を記録（部A の設定・audioSession・video の状態）
+    //  札は専用の帯（画面の中ほど・大きめ）に出す（iPad では下の札の列が画面の端で切れて押せないため）
+    const ppBar = document.createElement("div");
+    ppBar.id = "v245p-bar";
+    ppBar.setAttribute("style", "position:fixed;left:0;right:0;top:34%;z-index:90;display:flex;flex-wrap:wrap;gap:6px;padding:6px;background:rgba(255,255,255,.85)");
+    devAppend(ppBar);
+    const addP = (lab: string, act: () => void) => {
+      const b = document.createElement("button");
+      b.textContent = lab;
+      b.ariaLabel = `v245p-${lab}`;
+      b.setAttribute("style", "font:15px monospace;padding:8px 10px;margin:0");
+      b.addEventListener("click", act);
+      ppBar.append(b);
+    };
+    const ppLog = (m: string) => deps.log(`[V245p] ${m}`);
+    const ppVideo = (): (HTMLVideoElement & { webkitSupportsPresentationMode?: (m: string) => boolean; webkitSetPresentationMode?: (m: string) => void; webkitPresentationMode?: string; webkitEnterFullscreen?: () => void }) | null =>
+      document.getElementById("v245p-pip") as never;
+    const ppMake = (): NonNullable<ReturnType<typeof ppVideo>> => {
+      document.getElementById("v245p-pip")?.remove();
+      const v = document.createElement("video") as NonNullable<ReturnType<typeof ppVideo>>;
+      v.id = "v245p-pip";
+      v.playsInline = true;
+      v.controls = true;
+      v.loop = true;
+      v.setAttribute("style", "position:fixed;left:8px;bottom:120px;width:200px;height:150px;z-index:80;background:#000");
+      let seeks = 0;
+      v.addEventListener("seeking", () => ppLog(`seeking #${++seeks} t=${v.currentTime.toFixed(3)}`));
+      v.addEventListener("enterpictureinpicture", () => ppLog("enterpictureinpicture"));
+      v.addEventListener("leavepictureinpicture", () => ppLog("leavepictureinpicture"));
+      v.addEventListener("webkitpresentationmodechanged", () => ppLog(`mode→${v.webkitPresentationMode}`));
+      v.addEventListener("pause", () => ppLog(`pause t=${v.currentTime.toFixed(2)} vis=${document.visibilityState}`));
+      v.addEventListener("play", () => ppLog(`play vis=${document.visibilityState}`));
+      devAppend(v);
+      return v;
+    };
+    const ppPrep = (frames: number, withAudio: boolean, tag: string) => {
+      void (async () => {
+        const [{ runMobileExport }, { sampleSource, sampleAudio }, { probeMp4Caps }, AS] = await Promise.all([import("../../mobile/io/exportMobile"), import("./ioCheck"), import("../../mobile/io/mp4Encode"), import("../ios/audioSession")]);
+        const caps = await probeMp4Caps(undefined, { fresh: true });
+        let buf = new Uint8Array(1 << 20);
+        let len = 0;
+        const out = {
+          tag: "mem",
+          async write(pos: number, b: Uint8Array) {
+            if (pos + b.length > buf.length) {
+              const nb = new Uint8Array(Math.max(buf.length * 2, pos + b.length));
+              nb.set(buf.subarray(0, len));
+              buf = nb;
+            }
+            buf.set(b, pos);
+            len = Math.max(len, pos + b.length);
+          },
+          async finish() {
+            return len;
+          },
+          async abort() {},
+        };
+        // 作っている間に画面が止まらないか: requestAnimationFrame の間隔の最長
+        let maxGap = 0;
+        let last = performance.now();
+        let run = true;
+        const tick = () => {
+          const n = performance.now();
+          maxGap = Math.max(maxGap, n - last);
+          last = n;
+          if (run) requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+        const fps = 12;
+        const t0 = performance.now();
+        try {
+          await runMobileExport({ kind: "mp4", src: sampleSource(frames, fps), scale: 2, whiteBg: true, audio: withAudio && caps.aac ? sampleAudio(frames / fps) : null, cancel: { cancelled: false } }, async () => out);
+        } catch (e) {
+          run = false;
+          return ppLog(`${tag} export=${(e as { code?: string }).code ?? (e as Error).message}`);
+        }
+        run = false;
+        const ms = performance.now() - t0;
+        ppLog(`${tag} 準備 mp4 ${len} B ${ms.toFixed(0)} ms（${frames} コマ・音${withAudio && caps.aac ? "あり" : "なし"}）画面が止まった最長 ${maxGap.toFixed(0)} ms`);
+        AS.playbackSession(withAudio);
+        const v = ppMake();
+        v.src = URL.createObjectURL(new Blob([buf.subarray(0, len)], { type: "video/mp4" }));
+        v.load();
+        v.addEventListener("loadedmetadata", () => ppLog(`${tag} 読めた ${v.videoWidth}×${v.videoHeight} ${v.duration.toFixed(2)} s`), { once: true });
+      })();
+    };
+    // ★V245e (部E): requestAnimationFrame の間隔を測り続ける（ライブラリで再生を始めて窓用の MP4 を作っている間のつっかえを数にする・確かめ画面の印のビルドだけ）。
+    //  もう一度押すと止める。100ms 以上の間が空いたらその場で 1 行・1 秒ごとにその間の最長を 1 行。時刻は Date.now（端末のログと並べる）
+    let rafRun = false;
+    addP("rafmon", () => {
+      if (rafRun) {
+        rafRun = false;
+        return ppLog("[V245e raf] stop");
+      }
+      rafRun = true;
+      ppLog(`[V245e raf] start t=${Date.now()}`);
+      let last = performance.now();
+      let winMax = 0;
+      let winAt = last;
+      let allMax = 0;
+      const tick = () => {
+        const n = performance.now();
+        const gap = n - last;
+        last = n;
+        winMax = Math.max(winMax, gap);
+        allMax = Math.max(allMax, gap);
+        if (gap >= 100) ppLog(`[V245e raf] GAP ${gap.toFixed(0)} ms t=${Date.now()}`);
+        if (n - winAt >= 1000) {
+          ppLog(`[V245e raf] win max=${winMax.toFixed(0)} ms all=${allMax.toFixed(0)} ms t=${Date.now()}`);
+          winMax = 0;
+          winAt = n;
+        }
+        if (rafRun) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+    // ★V245e (部E・V245r 部F): ホームへ出ただけで自動で窓になるか（確かめ画面の印のビルドだけ・製品には入れない）。先に pp48 で <video> を用意してから押す。
+    //  af1＝見えない <video>（opacity 0・1px）を流す／af2＝af1 に autopictureinpicture／af3＝見える大きさ（200×150）に autopictureinpicture／af4＝見える大きさで印なし。
+    //  押したら play()。そのあとホームへ出る → 窓が出たかは目で・enterpictureinpicture・webkitpresentationmodechanged・visibilitychange を記録に残す。
+    const afGo = (tag: string, hidden: boolean, auto: boolean) => {
+      const v = ppVideo();
+      if (!v) return ppLog(`${tag} video なし（先に pp48）`);
+      v.setAttribute("style", hidden ? "position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none;z-index:80" : "position:fixed;left:8px;bottom:120px;width:200px;height:150px;z-index:80;background:#000");
+      if (auto) {
+        v.setAttribute("autopictureinpicture", "");
+        (v as unknown as { autoPictureInPicture?: boolean }).autoPictureInPicture = true;
+      } else {
+        v.removeAttribute("autopictureinpicture");
+        (v as unknown as { autoPictureInPicture?: boolean }).autoPictureInPicture = false;
+      }
+      v.muted = false;
+      if (!(v as unknown as { _afVis?: boolean })._afVis) {
+        (v as unknown as { _afVis?: boolean })._afVis = true;
+        document.addEventListener("visibilitychange", () => ppLog(`${tag} visibilitychange=${document.visibilityState} mode=${v.webkitPresentationMode ?? "-"} paused=${v.paused}`));
+      }
+      void v.play().then(
+        () => ppLog(`${tag} play=ok hidden=${hidden} auto=${auto} mode=${v.webkitPresentationMode ?? "-"}`),
+        (e: Error) => ppLog(`${tag} play=${e.name}`)
+      );
+    };
+    addP("af1", () => afGo("af1", true, false));
+    addP("af2", () => afGo("af2", true, true));
+    addP("af3", () => afGo("af3", false, true));
+    addP("af4", () => afGo("af4", false, false));
+    addP("pp48", () => ppPrep(48, true, "pp48"));
+    addP("pp500", () => ppPrep(500, true, "pp500"));
+    addP("pp5000", () => ppPrep(5000, true, "pp5000"));
+    addP("ppNA", () => ppPrep(48, false, "ppNA"));
+    addP("ppGo1", () => {
+      const v = ppVideo();
+      if (!v) return ppLog("go1 video なし（先に準備）");
+      const rows: string[] = [];
+      // ★押した中で同期に呼ぶ（await で挟まない）
+      const p1 = v.play().then(() => rows.push("play=ok"), (e: Error) => rows.push(`play=${e.name}`));
+      const p2 = (v as unknown as { requestPictureInPicture?: () => Promise<unknown> }).requestPictureInPicture?.().then(() => rows.push("requestPiP=ok"), (e: Error) => rows.push(`requestPiP=${e.name}`));
+      void Promise.all([p1, p2]).then(() => setTimeout(() => ppLog(`go1 ${rows.join(" ")} mode=${v.webkitPresentationMode ?? "-"} pipEl=${(document as { pictureInPictureElement?: unknown }).pictureInPictureElement ? 1 : 0}`), 800));
+    });
+    addP("ppGo2", () => {
+      const v = ppVideo();
+      if (!v) return ppLog("go2 video なし（先に準備）");
+      const rows: string[] = [`supports=${v.webkitSupportsPresentationMode?.("picture-in-picture") ?? "-"}`];
+      void v.play().then(() => rows.push("play=ok"), (e: Error) => rows.push(`play=${e.name}`));
+      try {
+        v.webkitSetPresentationMode?.("picture-in-picture");
+        rows.push("set=called");
+      } catch (e) {
+        rows.push(`set=${(e as Error).name}`);
+      }
+      setTimeout(() => ppLog(`go2 ${rows.join(" ")} mode=${v.webkitPresentationMode ?? "-"}`), 800);
+    });
+    addP("ppFs", () => {
+      const v = ppVideo();
+      if (!v) return ppLog("fs video なし（先に準備）");
+      void v.play().catch((e: Error) => ppLog(`fs play=${e.name}`));
+      try {
+        v.webkitEnterFullscreen?.();
+        ppLog("fs webkitEnterFullscreen called");
+      } catch (e) {
+        ppLog(`fs ${(e as Error).name}`);
+      }
+      setTimeout(() => ppLog(`fs mode=${v.webkitPresentationMode ?? "-"} fullscreen=${(v as unknown as { webkitDisplayingFullscreen?: boolean }).webkitDisplayingFullscreen ? 1 : 0}`), 1000);
+    });
+    addP("ppCap", () => {
+      const art = document.querySelector(".mb-art") as (HTMLCanvasElement & { captureStream?: (fps: number) => MediaStream }) | null;
+      const v = ppMake();
+      const rows: string[] = [`supports=${v.webkitSupportsPresentationMode?.("picture-in-picture") ?? "-"}`];
+      try {
+        const st = art?.captureStream?.(12);
+        if (!st) return ppLog("cap captureStream=none");
+        v.srcObject = st;
+      } catch (e) {
+        return ppLog(`cap captureStream=${(e as Error).name}`);
+      }
+      // 押した中で呼ぶ（play → requestPictureInPicture を同期に）
+      const p1 = v.play().then(() => rows.push("play=ok"), (e: Error) => rows.push(`play=${e.name}`));
+      const p2 = (v as unknown as { requestPictureInPicture?: () => Promise<unknown> }).requestPictureInPicture?.().then(() => rows.push("requestPiP=ok"), (e: Error) => rows.push(`requestPiP=${e.name}`));
+      void Promise.all([p1, p2]).then(() => setTimeout(() => ppLog(`cap ${rows.join(" ")} mode=${v.webkitPresentationMode ?? "-"}`), 800));
+    });
+    addP("ppInfo", () => {
+      const v = ppVideo();
+      const as = (navigator as { audioSession?: { type?: string; state?: string } }).audioSession;
+      ppLog(`info probe=${JSON.stringify((window as { __maPipProbe?: unknown }).__maPipProbe ?? null)} audioSession=${as ? `${as.type}/${as.state}` : "none"} pipEnabled=${(document as { pictureInPictureEnabled?: boolean }).pictureInPictureEnabled ?? "-"} vis=${document.visibilityState}` +
+        (v ? ` video t=${v.currentTime.toFixed(2)} paused=${v.paused ? 1 : 0} mode=${v.webkitPresentationMode ?? "-"} size=${v.videoWidth}×${v.videoHeight} supports=${v.webkitSupportsPresentationMode?.("picture-in-picture") ?? "-"}` : " video=なし"));
     });
     add3("bg", () => {
       let ticks = 0;

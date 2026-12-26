@@ -811,6 +811,19 @@ pub mod native {
         serde_json::from_str::<Vec<InItem>>(&out).map(|v| v.len() as i32).unwrap_or(0)
     }
 
+    /// ★V245w ネイティブ → Rust: メモリの警告を記録に 1 行（10 秒に 1 行まで）
+    #[no_mangle]
+    pub extern "C" fn ma_rs_io_memory_warning() {
+        static LAST: std::sync::Mutex<Option<std::time::SystemTime>> = std::sync::Mutex::new(None);
+        let Some(d) = APP.get().and_then(|app| super::super::commands::dirs_from_app(app).ok()) else { return };
+        let now = std::time::SystemTime::now();
+        let Ok(mut last) = LAST.lock() else { return };
+        if super::super::applog::memory_warn_due(*last, now) {
+            *last = Some(now);
+            super::super::log_line(&d, "[mem] warning");
+        }
+    }
+
     #[no_mangle]
     pub extern "C" fn ma_rs_io_free(s: *mut c_char) {
         if !s.is_null() {

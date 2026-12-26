@@ -433,3 +433,26 @@ html.mb-android .mb-lib .mb-lib-card {
 html.mb-android .mb-lib .mb-lib-grid {
   grid-auto-rows: max-content;
 }
+
+/* ---- ★V246g (A-199): スマホの絵の枠は、余白と線の代わりに影で縁を描く（canvas を枠の左上ちょうどに置く。
+        Android の WebView は回した枠の中の位置を画素に切り捨てるので、余白と線があると回した形と左右反転で 1 画素ずれた）。見た目は同じ ---- */
+html.mb-android .mb-phone-shape .mb-pic {
+  margin: 0;
+  border: 0;
+  border-radius: 2px;
+  box-shadow: 0 0 0 2px var(--line);
+}
+
+/* ---- ★V246g (V246f 部C): ［その他］（⋯）と同じ列の［隠す］の当たり。空いている側へだけ 4 広げる（見た目は変えない） ----
+   縦: ツールの箱の 2 段目の右端＝右は箱の余白。横: 下のツールバーの［隠す］と 1 かたまり＝かたまりの外側（左は組の間・右は角の丸みの余白） */
+html.mb-android .mb-shape-narrow .mb-phbox-row > button.mb-tool::before {
+  inset: -4px -6px -4px -2px;
+}
+html.mb-android .mb-shape-low .mb-phbottom > .mb-phcluster > button.mb-tool:first-child::before,
+html.mb-android .mb-shape-low .mb-phbottom > .mb-phcluster > button.mb-hide:first-child::before {
+  inset: -12px -2px -2px -6px;
+}
+html.mb-android .mb-shape-low .mb-phbottom > .mb-phcluster > button.mb-tool:last-child::before,
+html.mb-android .mb-shape-low .mb-phbottom > .mb-phcluster > button.mb-hide:last-child::before {
+  inset: -12px -6px -2px -2px;
+}

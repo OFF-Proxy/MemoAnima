@@ -118,8 +118,12 @@ export class WheelGesture {
     return true;
   }
 
-  /** WebKit の gesturestart／gesturechange／gestureend（scale は始めからの比） */
-  nativeStart(x: number, y: number): void {
+  /** WebKit の gesturestart／gesturechange／gestureend（scale は始めからの比）。
+   *  ★V245l (A-156): touching＝指などが画面に触れている間。iPhone の WebKit は指が 2 本以上触れると、指が動いていなくても gesture を出し、3 本・4 本が順に触れると
+   *  scale が大きく跳ぶ（実機で 4 本指のタップが ×18 まで）。触れている間の絵の動きは振り分け層が指の動きから決めるので、ここでは始めない。
+   *  トラックパッドのピンチ（触れているものが無い）は今までどおり。 */
+  nativeStart(x: number, y: number, touching = false): void {
+    if (touching) return;
     this.end();
     this.native = true;
     this.begin(x, y);

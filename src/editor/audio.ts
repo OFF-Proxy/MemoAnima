@@ -4,7 +4,8 @@
 // - MP4書き出し用の最終ミックス（OfflineAudioContext で1本にレンダリング）
 //   ミックスの尺・SE時刻・rate の計算は純関数 computeMixPlan に分離（m5_smoke で機械検証）
 
-import { FPS_TABLE, type BgmTrack, type SeTrack } from "./model";
+import { FPS_TABLE, normPitch, type BgmTrack, type SeTrack } from "./model";
+import { shiftPitch } from "./pitch";
 import type { ExportAudio } from "./exporter";
 import { t } from "../i18n";
 
@@ -130,6 +131,38 @@ export async function decodeAudio(bytes: Uint8Array): Promise<AudioBuffer> {
   return await ctx.decodeAudioData(ab);
 }
 
+/** V244s: 音を読んで声の高さを変える。pitch が 0・無いなら decodeAudio と同じ（元の AudioBuffer をそのまま）。失敗（読めない・計算できない）は投げる。
+ *  プレビュー（AudioPreview）と書き出し（renderExportMix）が通る道の部品（聞いた音と書き出した音を同じにする） */
+export async function decodeAudioPitched(bytes: Uint8Array, pitch: number | undefined): Promise<AudioBuffer> {
+  const buf = await decodeAudio(bytes);
+  return normPitch(pitch) === undefined ? buf : await shiftPitch(buf, pitch);
+}
+
+/** V244s: 読んだ音の控え。引き方は「元のバイト列と高さの組」（トラックの実体だけでは引かない＝高さを変えたあとに古い音が鳴らない）。
+ *  failed＝高さを変えられず元の音のままの控え（次に用意するときにもう一度試す） */
+interface Decoded {
+  data: Uint8Array;
+  pitch: number;
+  buf: AudioBuffer;
+  failed: boolean;
+}
+const decodedFresh = (e: Decoded | null | undefined, data: Uint8Array, pitch: number | undefined): e is Decoded =>
+  !!e && e.data === data && e.pitch === (normPitch(pitch) ?? 0);
+
+/** V244s: 聞くための読み。高さを変えられなければ元の音のまま鳴らし（ログに 1 行・作品名もパスも書かない）、failed を立てる。
+ *  読めない（デコード不可）は投げる＝呼ぶ側が「鳴らさない」にする（今までと同じ） */
+async function decodeForPreview(data: Uint8Array, pitch: number | undefined): Promise<Decoded> {
+  const p = normPitch(pitch) ?? 0;
+  const plain = await decodeAudio(data);
+  if (p === 0) return { data, pitch: 0, buf: plain, failed: false };
+  try {
+    return { data, pitch: p, buf: await shiftPitch(plain, p), failed: false };
+  } catch (e) {
+    logSink?.(`[audio] pitch failed (preview) ${e instanceof Error ? e.name : "error"}`);
+    return { data, pitch: p, buf: plain, failed: true };
+  }
+}
+
 // ---------------- V172 (G-2): 共有 AudioContext と、その復帰 ----------------
 //
 // 音はアプリ全体で **1 つの AudioContext** を共有する（エディタの再生・SE・ライブラリのプレビュー）。
@@ -160,6 +193,8 @@ export const AUDIO_RESUME_TIMEOUT_MS = 1500;
 const SLEEP_GAP_SEC = 5;
 
 let _ctx: AudioContext | null = null;
+/** V245v: 共有 ctx の通し番号（作るたびに 1 増える。ログで作り直しを見分ける） */
+let _serial = 0;
 /** 1 秒おきの tick（前回からの経過で「スリープしていたか」を推定する） */
 let tickTimer: ReturnType<typeof setInterval> | null = null;
 let lastTick = 0;
@@ -214,6 +249,7 @@ function sharedCtx(): AudioContext {
   if (!_ctx) {
     const ctx = new AudioContext();
     _ctx = ctx;
+    _serial++;
     startTick();
     // ★購読は **ctx ごとに 1 回**（作った直後にだけ付ける）。捨てた ctx からの通知は書かない
     ctx.addEventListener("statechange", () => {
@@ -227,6 +263,23 @@ function sharedCtx(): AudioContext {
 /** 共有 AudioContext（波形パネルの試し再生などで使用） */
 export function getAudioCtx(): AudioContext {
   return sharedCtx();
+}
+
+/** V245v (A-267): 共有 ctx の通し番号と state（無ければ作らない） */
+export function audioCtxInfo(): { serial: number; state: string } {
+  return { serial: _serial, state: _ctx ? (_ctx.state as string) : "none" };
+}
+
+/** V245v (A-267): 共有 ctx を今すぐ手放して閉じる。`close()` は state がすぐには "closed" にならないので、手放さないと
+ *  閉じかけの ctx が次の人に渡り、予約した音が鳴らない。呼ぶのはモバイルの作り直しだけ（PC は呼ばない） */
+export function releaseAudioCtx(): void {
+  const c = _ctx;
+  _ctx = null;
+  try {
+    void c?.close().catch(() => {});
+  } catch {
+    /* noop */
+  }
 }
 
 /** V172 (G-2): 再生の前に必ずここを通す。**返ってきた ctx を使うこと**（作り直されていることがある）。
@@ -339,12 +392,16 @@ interface SePausedEntry {
  * 完全なフレーム精度同期は不要（開始タイミングを合わせる程度・handoff §6）。
  */
 export class AudioPreview {
-  private cacheFor: BgmTrack | null = null;
-  private buffer: AudioBuffer | null = null;
+  /** V244s: 曲の控え（今の高さの 1 本だけ。元のバイト列と高さの組で引く） */
+  private bgmCache: Decoded | null = null;
+  /** V245v (A-267): 直近の曲の用意の結果（控えから・読めた・読めなかった）と、読めなかったときの例外の名前。呼ぶ側が知らせと記録に使う */
+  lastBgm: "cached" | "decoded" | "failed" = "decoded";
+  lastBgmError = "";
   /** ★V209 (A-121): 予約した BGM（鳴っているものと、次の周の頭出し）。止める・⏸ で全部取り消す */
   private bgmNodes = new Set<BgmNode>();
-  /** M5-1: SE の decode キャッシュ（トラック実体キー。invalidate でクリア） */
-  private seCache = new Map<SeTrack, AudioBuffer>();
+  /** M5-1: SE の decode キャッシュ（トラック実体キー。invalidate でクリア）。
+   *  V244s: 中身は「元のバイト列と高さの組」つきの控え＝高さを変えたら引けなくなる（1 つの SE につき持つのは今の高さの 1 本だけ） */
+  private seCache = new Map<SeTrack, Decoded>();
   /** M11-1: 発火中のSEノード。SEは多重発火するので単一参照ではなく集合で持つ。
    *  playSeBuffer で登録し、onended（自然終了・stopSe 由来の両方）で登録解除する。
    *  これが無いと発火済みSEを止める手段が無く、一時停止しても最後まで鳴り切っていた */
@@ -359,8 +416,7 @@ export class AudioPreview {
   /** トラック変更（差し替え/削除/適用）時に呼ぶ */
   invalidate() {
     this.stop();
-    this.cacheFor = null;
-    this.buffer = null;
+    this.bgmCache = null;
     this.seCache.clear();
   }
 
@@ -388,20 +444,31 @@ export class AudioPreview {
 
   /** V209: BGM のデコード（キャッシュはトラックの実体ごと）。デコードできなければ null */
   async loadBgm(track: BgmTrack): Promise<AudioBuffer | null> {
-    if (this.cacheFor === track && this.buffer) return this.buffer;
+    const c = this.bgmCache;
+    // V244s: 元のバイト列と高さが同じ控えだけ使う（高さを変えられず元の音のままの控えは、もう一度試す）
+    if (decodedFresh(c, track.data, track.pitch) && !c.failed) {
+      this.lastBgm = "cached";
+      return c.buf;
+    }
     try {
-      const buf = await decodeAudio(track.data);
-      this.buffer = buf;
-      this.cacheFor = track;
-      return buf;
-    } catch {
+      // V244s: 読んでいる間に高さ（か素材）が変わっていたら、古い高さの音は返さず控えにも入れない。新しい高さで読み直す（続けて変わり続けるときは 3 回で諦めて今の読みを返す・控えない）
+      let d = await decodeForPreview(track.data, track.pitch);
+      for (let i = 0; i < 2 && !decodedFresh(d, track.data, track.pitch); i++) d = await decodeForPreview(track.data, track.pitch);
+      if (decodedFresh(d, track.data, track.pitch)) this.bgmCache = d;
+      this.lastBgm = "decoded";
+      return d.buf;
+    } catch (e) {
+      this.lastBgm = "failed";
+      this.lastBgmError = e instanceof Error || e instanceof DOMException ? e.name : "error";
+      logSink?.(`[audio] bgm decode failed ${this.lastBgmError}`); // V245v: 書くのは例外の名前だけ
       return null; // デコード不可は BGM なし（プレビューは補助機能）
     }
   }
 
   /** V209: デコード済みの SE（無ければ undefined＝鳴らさない） */
   seBuffer(track: SeTrack): AudioBuffer | undefined {
-    return this.seCache.get(track);
+    const e = this.seCache.get(track);
+    return decodedFresh(e, track.data, track.pitch) ? e.buf : undefined; // V244s: 高さが変わっていたら引けない（prepareSe が作り直す）
   }
 
   /** ★V209 (A-121): BGM を when（ctx の秒）に、素材の offset 秒から予約する（トリムの終わりまで・stopAt があればそこで止める）。
@@ -660,10 +727,13 @@ export class AudioPreview {
   /** M5-1: SE の decode キャッシュを温める（再生開始時に呼ぶと初回発火が遅れない） */
   async prepareSe(tracks: SeTrack[]) {
     for (const t of tracks) {
-      if (this.seCache.has(t)) continue;
+      const have = this.seCache.get(t);
+      if (decodedFresh(have, t.data, t.pitch) && !have.failed) continue;
       try {
-        const buf = await decodeAudio(t.data);
-        this.seCache.set(t, buf);
+        // V244s: 読んでいる間に高さが変わっていたら、古い高さの音は控えない（同じ道で 3 回まで読み直す）
+        let d = await decodeForPreview(t.data, t.pitch);
+        for (let i = 0; i < 2 && !decodedFresh(d, t.data, t.pitch); i++) d = await decodeForPreview(t.data, t.pitch);
+        if (decodedFresh(d, t.data, t.pitch)) this.seCache.set(t, d);
       } catch {
         /* 壊れたSEは鳴らさないだけ（プレビューは補助機能） */
       }
@@ -675,17 +745,23 @@ export class AudioPreview {
   fireSe(track: SeTrack) {
     if (track.muted) return;
     const cached = this.seCache.get(track);
-    if (cached) {
-      this.playSeBuffer(cached, track);
+    // V244s: 高さを変えられず元の音のままの控え（failed）は使わず、もう一度試す（prepareSe と同じ）
+    if (decodedFresh(cached, track.data, track.pitch) && !cached.failed) {
+      this.playSeBuffer(cached.buf, track);
       return;
     }
     const myEpoch = this.seEpoch;
-    void decodeAudio(track.data)
-      .then((buf) => {
-        this.seCache.set(track, buf);
+    void decodeForPreview(track.data, track.pitch)
+      .then((d) => {
+        // V244s: 読んでいる間に高さ（か素材）が変わっていたら、古い高さの音は鳴らさず控えにも入れない。新しい高さで読み直す
+        if (!decodedFresh(d, track.data, track.pitch)) {
+          if (myEpoch === this.seEpoch) this.fireSe(track);
+          return;
+        }
+        this.seCache.set(track, d);
         // M11-1: decode 待ちの間に停止（一時停止など）されていたら、もう鳴らさない
         if (myEpoch !== this.seEpoch) return;
-        if (!track.muted) this.playSeBuffer(buf, track);
+        if (!track.muted) this.playSeBuffer(d.buf, track);
       })
       .catch(() => {});
   }
@@ -888,6 +964,17 @@ function audioBufferToWav(buf: AudioBuffer): Uint8Array {
   return pcmS16ToWav(out, buf.sampleRate, ch);
 }
 
+/** V244s: 書き出し用に声の高さを変える。変えられなければ新しい文で投げる（書き出しは止まる）。0・無いは元のまま（何も呼ばない） */
+async function pitchedOrStop(buf: AudioBuffer, pitch: number | undefined): Promise<AudioBuffer> {
+  if (normPitch(pitch) === undefined) return buf;
+  try {
+    return await shiftPitch(buf, pitch);
+  } catch (e) {
+    logSink?.(`[audio] pitch failed (export) ${e instanceof Error ? e.name : "error"}`);
+    throw new Error(t("ed.audio.pitchFailed.msg"));
+  }
+}
+
 /**
  * 最終ミックスを OfflineAudioContext で1本にレンダリングする（MP4書き出し用）。
  * 可聴トラックが何もなければ null（呼び出し側は従来の無音経路へ）。
@@ -901,6 +988,8 @@ export async function renderExportMix(spec: ExportMixSpec): Promise<ExportAudio 
     } catch {
       bgmBuf = null;
     }
+    // V244s: 声の高さ。聞いた音と同じ関数（shiftPitch）を通す。変えられなければ**書き出しを止める**（黙って高さの無い音で書き出さない）
+    if (bgmBuf) bgmBuf = await pitchedOrStop(bgmBuf, spec.bgm.pitch);
   }
   // 使う（配置があり非ミュートの）SEだけデコード（V216b: 範囲の頭より前の SE も＝続きを鳴らすか長さで決める）
   const usedIds = new Set<string>();
@@ -909,11 +998,13 @@ export async function renderExportMix(spec: ExportMixSpec): Promise<ExportAudio 
   const seBufs = new Map<string, AudioBuffer>();
   for (const t of spec.se) {
     if (t.muted || !usedIds.has(t.id)) continue;
+    let raw: AudioBuffer | null = null;
     try {
-      seBufs.set(t.id, await decodeAudio(t.data));
+      raw = await decodeAudio(t.data);
     } catch {
       /* 壊れたSEはスキップ */
     }
+    if (raw) seBufs.set(t.id, await pitchedOrStop(raw, t.pitch)); // V244s: 高さが変えられなければ書き出しを止める
   }
   const plan = computeMixPlan(
     spec,

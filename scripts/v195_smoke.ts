@@ -1661,7 +1661,8 @@ function a99inventory(T: Tree): V {
   // V199 (A-105): 42 → 43。レイヤーの貼り付け（このコマ・範囲・全コマ）を 1 本の pushLayerPasteHistory にまとめ（-1 +1）、
   //  フォルダの控えの「新規レイヤーへ」（pasteFolderToNew）が 1 つ増えた。どれも colorRefs を申告している（下の bad で見る）
   // ★V215 (A-125): 43 → 44。［整理］（tidyPaletteColors・使っていない色をまとめて消す）の取り消しが 1 つ増えた。colorRefs を申告している（下の bad で見る）
-  if (sites.length !== 44) return ng(`this.history.push の数が ${sites.length}（V215 時点 44。増えたら colorRefs を申告して数を直す）`);
+  // ★V251a: 47 か所（V251a の前に 45＝それまでの回で数が直っていなかった・V251a で紙の色をまとめてと切り取りの 2 か所を足した。どれも申告は下で見る）
+  if (sites.length !== 47) return ng(`this.history.push の数が ${sites.length}（V251a 時点 47。増えたら colorRefs を申告して数を直す）`);
   if (bad.length) return ng(`colorRefs の申告が無い: ${bad.map((b) => `${b.line}(${b.what})`).join(", ")}`);
   // 工場（history.ts）が申告していること
   const h = fnText(fs.readFileSync(path.join(T.dir, "src/editor/history.ts"), "utf8"), "bufferChangeEntry") ?? "";

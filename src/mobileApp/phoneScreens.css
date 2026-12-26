@@ -410,6 +410,7 @@
   padding: 8px var(--plib-pad-r, 14px) 0 10px;
 }
 .mb-plib-row1,
+.mb-plib-row2,
 .mb-plib-albumbar {
   flex: none;
   height: 44px;
@@ -419,6 +420,7 @@
   min-width: 0;
 }
 .mb-plib-row1[hidden],
+.mb-plib-row2[hidden],
 .mb-plib-albumbar[hidden] {
   display: none;
 }
@@ -431,8 +433,19 @@
   padding: 0 8px;
 }
 /* 低の 1 段目の設定は、地の上（紙の色）なので墨の印 */
-.mb-lib.mb-lib-low .mb-plib-row1 .mb-lib-gear {
+.mb-lib.mb-lib-low .mb-plib-row1 .mb-lib-gear,
+.mb-lib.mb-lib-low .mb-plib-row2 .mb-lib-gear {
   color: var(--ink);
+}
+/* ★V245c: 低の 2 段目の［ギャラリー］と、入らない言語の詰め（左右 8→5。短い名前でも 1 段目が入らないとき） */
+.mb-lib.mb-lib-low .mb-plib-row2 .mb-lib-gal {
+  order: 0; /* スマホの［ギャラリー］の order: 2 は縦の上の帯の並び。2 段目は左（DOM の順）・設定が右端 */
+  padding: 0 8px;
+}
+.mb-lib.mb-lib-low.mb-plib-tight .mb-plib-row1 .mb-lib-new,
+.mb-lib.mb-lib-low.mb-plib-tight .mb-plib-row1 .mb-lib-import,
+.mb-lib.mb-lib-low.mb-plib-tight .mb-plib-row2 .mb-lib-gal {
+  padding: 0 5px;
 }
 .mb-plib-ibtn {
   flex: none;
@@ -664,6 +677,155 @@
   left: calc(8px + var(--set-safe-l, 0px));
   right: calc(8px + var(--set-safe-r, 0px));
 }
+
+/* ---------------- ★V245g (D-M3-46・A-238): スマホの設定の行を 1 行に並べ直す（印・名前と説明・つまみを 1 行に。説明は全部出す）。
+   screens.css の「縦と幅の足りない窓」の決まり（iPad の縦のため）が、スマホの幅でも効いて 3 段に落ちていた。ここは .mb-set-phone の下にだけ効く ---------------- */
+/* ---- 2 つの案で同じ所 ---- */
+.mb-set.mb-set-phone .mb-set-body {
+  padding: 14px 14px 18px;
+}
+.mb-set.mb-set-phone .mb-set-row {
+  min-height: 56px;
+  padding: 8px 0;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 8px 12px;
+}
+/* 名前と説明は、つまみ（56）と札が右に入る幅まで縮む。選ぶもの（3 つ）は右に入らなければ次の段へ落ちて、幅いっぱいになる */
+.mb-set.mb-set-phone .mb-set-rowtext {
+  flex: 1 1 132px;
+  gap: 1px;
+}
+.mb-set.mb-set-phone .mb-set-row > .mb-set-seg,
+.mb-set.mb-set-phone .mb-set-subrow > .mb-set-seg {
+  flex: 1 1 auto;
+  max-width: 100%;
+}
+.mb-set.mb-set-phone .mb-set-seg .mb-seg-item {
+  min-width: 56px;
+  flex: 1 1 auto;
+  padding: 0 8px;
+}
+/* 絵の付いた行（ジェスチャー）: 印は左に 40 */
+.mb-set.mb-set-phone .mb-set-row:has(> .mb-set-gicon) {
+  padding: 8px 0;
+  gap: 8px 12px;
+}
+.mb-set.mb-set-phone .mb-set-gicon {
+  width: 40px;
+  height: 40px;
+}
+.mb-set.mb-set-phone .mb-set-gicon svg {
+  width: 22px;
+  height: 22px;
+}
+.mb-set.mb-set-phone .mb-set-row > .mb-set-chip {
+  align-self: center;
+  margin-top: 0;
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+.mb-set.mb-set-phone .mb-set-row.mb-noline:has(> .mb-set-gicon) {
+  padding-bottom: 4px;
+}
+/* 長押しの時間（長押しの行の続き）: 印の幅だけ下げる */
+.mb-set.mb-set-phone .mb-set-subrow {
+  padding: 0 0 10px 52px;
+  gap: 6px 12px;
+}
+/* 利き手: 絵と選ぶものは名前の下の段に並ぶ */
+.mb-set.mb-set-phone .mb-set-handctl {
+  flex: 1 1 100%;
+  gap: 12px;
+}
+.mb-set.mb-set-phone .mb-set-handctl > .mb-set-seg {
+  flex: 1 1 auto;
+}
+.mb-set.mb-set-phone .mb-set-block {
+  padding: 10px 0;
+  gap: 8px;
+}
+/* 筆圧の見本: 説明の字は箱の外（下）へ出す（箱の中だと太さ 8 の線に重なる） */
+.mb-set.mb-set-phone .mb-set-previewbox {
+  overflow: visible;
+  margin-bottom: 18px;
+}
+.mb-set.mb-set-phone .mb-set-previewcap {
+  right: 2px;
+  bottom: -20px;
+  white-space: nowrap;
+}
+/* 表示言語: 2 列 */
+.mb-set.mb-set-phone .mb-set-langs {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.mb-set.mb-set-phone .mb-set-lang {
+  height: 46px;
+  padding: 0 10px;
+  gap: 8px;
+  font-size: 14px;
+}
+/* 利き手の説明: スマホの形のときだけスマホ用の文（iPad は今の文のまま） */
+.mb-set.mb-set-phone .mb-hand-pad {
+  display: none;
+}
+.mb-set.mb-set-phone .mb-hand-phone {
+  display: block !important;
+}
+/* 利き手の絵（スマホの横の形）: 上と下のツールバー・利き手の側のパネル（黄）・下のツールバーの利き手の側の端に印。左手で左右が入れ替わる */
+.mb-set.mb-set-phone .mb-hp-tools {
+  left: 0;
+  right: 0;
+  top: 0;
+  width: auto;
+  height: 12px;
+  border-radius: 0;
+  border-width: 0 0 2px !important;
+}
+.mb-set.mb-set-phone .mb-hp-art {
+  left: 8px;
+  right: 44px;
+  top: 20px;
+  height: 44px;
+}
+.mb-set.mb-set-phone .mb-hp-side {
+  right: 8px;
+  top: 18px;
+  width: 30px;
+  height: 46px;
+}
+.mb-set.mb-set-phone .mb-hp-bar::after {
+  content: "";
+  position: absolute;
+  right: 6px;
+  top: 2px;
+  width: 22px;
+  height: 7px;
+  box-sizing: border-box;
+  border: 2px solid var(--line);
+  border-radius: 3px;
+  background: var(--yellow);
+}
+.mb-set.mb-set-phone .mb-left-hand .mb-hp-tools {
+  left: 0;
+  right: 0;
+}
+.mb-set.mb-set-phone .mb-left-hand .mb-hp-art {
+  left: 44px;
+  right: 8px;
+}
+.mb-set.mb-set-phone .mb-left-hand .mb-hp-side {
+  right: auto;
+  left: 8px;
+}
+.mb-set.mb-set-phone .mb-left-hand .mb-hp-bar::after {
+  right: auto;
+  left: 6px;
+}
+
 
 /* ---------------- 確認の箱・小窓（幅 600 未満の画面＝狭）: 中身は変えずに、幅に入る形にする（REQ §5 の最後） ----------------
    ゆらゆらの小窓は、見本（320×240・ドット等倍のまま）の下に選ぶものを積む。箱の左右の余白を詰めて、見本が幅 375 に入るようにする */

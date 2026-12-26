@@ -38,7 +38,7 @@ pub const OUT_MAX: u64 = 16 * 1024 * 1024 * 1024;
 pub const PIECE_MAX: usize = 4 * 1024 * 1024;
 /// 書き出しの拡張子（決まったものだけ）
 /// ★V231 (iOS): "pcm" は音を符号器（ネイティブの AAC）へ渡す書きかけだけに使う（終えて渡すことはしない）
-pub const OUT_EXTS: &[&str] = &["mp4", "gif", "png", "zip", "jpg", "memoanima", "animemo", "pcm"];
+pub const OUT_EXTS: &[&str] = &["mp4", "gif", "png", "zip", "jpg", "memoanima", "animemo", "pcm", "txt"];
 
 /// 一時の場所
 #[derive(Clone, Debug)]

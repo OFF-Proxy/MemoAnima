@@ -26,6 +26,8 @@ void ma_rs_io_free(char *s);
 /// ★V236 (A-178): 前に出たとき、Documents/Inbox に残った OS の写しの見回りを 1 回走らせる（写すのは Rust の別のスレッド）。
 ///  1＝走らせた・0＝もう走っている・-1＝置き場がまだ
 int ma_rs_io_sweep_inbox(void);
+/// ★V245w: メモリの警告を記録に残す
+void ma_rs_io_memory_warning(void);
 
 // ★V236 (A-179): 待ちの上限（数はここだけ）
 /// ④ 結果を JS へ返すとき、WKWebView が見つからなければこの間隔で試し直す
@@ -323,6 +325,91 @@ void ma_io_pick(const char *ckind, int multiple, const char *creq) {
 // 共有
 // =====================================================================================
 
+/// ★V245y: iPhone の共有画面を入れる箱（下からはね上がり、後ろにアプリが薄暗く透けて見える）。iOS 27.2 の実機は UIActivityViewController を
+///  そのまま出すと、形を指定しても右下の小さい吹き出し（幅 164）になった。下から出るシート（pageSheet）に入れると、後ろが真っ黒になった
+@interface MAIoShareHost : UIViewController <UIViewControllerTransitioningDelegate, UIViewControllerAnimatedTransitioning>
+@property (nonatomic, strong) UIViewController *child;
+@property (nonatomic, copy) void (^closed)(void);
+@end
+@implementation MAIoShareHost {
+  UIVisualEffectView *_card;
+  BOOL _closing;
+}
+- (void)viewDidLoad {
+  [super viewDidLoad];
+  self.view.backgroundColor = [UIColor colorWithWhite:0 alpha:0.15];
+  UIControl *outside = [[UIControl alloc] initWithFrame:self.view.bounds];
+  outside.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+  [outside addTarget:self action:@selector(tapOutside) forControlEvents:UIControlEventTouchUpInside];
+  [self.view addSubview:outside];
+  [self addChildViewController:self.child];
+  // 共有画面の中身は透けるので、すりガラスの土台を敷く（後ろの画面がうっすら見える）
+  // 端末の明暗に合わせる薄いすりガラス（透明なガラスの素材は、文字が読めなかった）
+  _card = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
+  _card.layer.cornerRadius = 38;
+  _card.layer.cornerCurve = kCACornerCurveContinuous;
+  _card.layer.masksToBounds = YES;
+  [self.view addSubview:_card];
+  self.child.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+  self.child.view.backgroundColor = UIColor.clearColor;
+  self.child.view.alpha = 0.7; // 中身は iOS が別プロセスで黒く塗る（実機 27.2）ので、全体をわずかに透かして後ろのすりガラスを見せる
+  [_card.contentView addSubview:self.child.view];
+  [self.child didMoveToParentViewController:self];
+}
+- (void)viewDidLayoutSubviews {
+  [super viewDidLayoutSubviews];
+  // 縦は画面の下 6 割。横は低いので、上の安全域を残して全部。左右と下は少し浮かせる
+  CGRect b = self.view.bounds;
+  CGFloat h = b.size.height > b.size.width ? floor(b.size.height * 0.6) : b.size.height - MAX(self.view.safeAreaInsets.top, 8) - 6;
+  CGAffineTransform t = _card.transform;
+  _card.transform = CGAffineTransformIdentity;
+  _card.frame = CGRectMake(6, b.size.height - h - 6, b.size.width - 12, h);
+  _card.transform = t;
+  self.child.view.frame = _card.contentView.bounds;
+}
+- (id<UIViewControllerAnimatedTransitioning>)animationControllerForPresentedController:(UIViewController *)presented presentingController:(UIViewController *)presenting sourceController:(UIViewController *)source {
+  _closing = NO;
+  return self;
+}
+- (id<UIViewControllerAnimatedTransitioning>)animationControllerForDismissedController:(UIViewController *)dismissed {
+  _closing = YES;
+  return self;
+}
+- (NSTimeInterval)transitionDuration:(id<UIViewControllerContextTransitioning>)ctx {
+  return _closing ? 0.25 : 0.45;
+}
+- (void)animateTransition:(id<UIViewControllerContextTransitioning>)ctx {
+  if (!_closing) {
+    self.view.frame = [ctx finalFrameForViewController:self];
+    [ctx.containerView addSubview:self.view];
+    [self.view layoutIfNeeded];
+    self.view.backgroundColor = [UIColor colorWithWhite:0 alpha:0];
+    _card.transform = CGAffineTransformMakeTranslation(0, self.view.bounds.size.height);
+  }
+  BOOL closing = _closing;
+  [UIView animateWithDuration:[self transitionDuration:ctx]
+      delay:0
+      usingSpringWithDamping:closing ? 1.0 : 0.86
+      initialSpringVelocity:0
+      options:UIViewAnimationOptionCurveEaseOut
+      animations:^{
+        self.view.backgroundColor = [UIColor colorWithWhite:0 alpha:closing ? 0 : 0.15];
+        self->_card.transform = closing ? CGAffineTransformMakeTranslation(0, self.view.bounds.size.height) : CGAffineTransformIdentity;
+      }
+      completion:^(BOOL done) {
+        [ctx completeTransition:!ctx.transitionWasCancelled];
+      }];
+}
+- (void)tapOutside {
+  [self dismissViewControllerAnimated:YES completion:nil];
+}
+- (void)viewDidDisappear:(BOOL)animated {
+  [super viewDidDisappear:animated];
+  // 外を押して閉じると、共有画面の完了は呼ばれない。上に別の画面が出ただけのときは閉じていない
+  if ((self.isBeingDismissed || !self.presentingViewController) && self.closed) self.closed();
+}
+@end
+
 /// ★共有シート。iPad は押したボタンから吹き出しで（x・y・w・h は WebView の中の座標＝CSS の px。無ければ真ん中）。
 ///  結果は window.__mbIoDone(req, "shared"|"cancelled"|"failed")。共有したファイルはすぐには消さない（24 時間の決まり）
 ///  ★V241g (A-194): 時間だけで失敗と決めない。共有のシートは自分で表示を遅らせる（初めては中身の用意を待つ）ので、頼んだ直後も
@@ -352,36 +439,57 @@ void ma_io_share(const char *cpath, const char *creq, double x, double y, double
     __block BOOL answered = NO;
     __block BOOL shown = NO;
     CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+    MAIoShareHost *host = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad ? nil : [MAIoShareHost new];
+    __weak MAIoShareHost *weakHost = host;
     vc.completionWithItemsHandler = ^(UIActivityType type, BOOL completed, NSArray *items, NSError *error) {
+      NSLog(@"[V241g share] sheet completed=%d error=%d answered=%d", completed, error != nil, answered);
       if (answered) return;
       // シートの中の操作（「ファイルに保存」など）をやめただけのときは、シートは開いたまま＝まだ決めない
       if (type != nil && !completed && !error) return;
       answered = YES;
       NSLog(@"[V241g share] %s by=sheet ms=%.0f", error ? "failed" : completed ? "shared" : "cancelled", (CFAbsoluteTimeGetCurrent() - t0) * 1000.0);
       maIoDone(req, error ? @"\"failed\"" : completed ? @"\"shared\"" : @"\"cancelled\"");
+      if (weakHost.presentingViewController) [weakHost dismissViewControllerAnimated:YES completion:nil];
     };
+    // ★V245b (A-218): 吹き出しの元を渡すのは iPad だけ。iPhone は元を渡さず、下から出るシート（iPhone で元を渡すと右端の細い吹き出しになって中が切れた）
     UIPopoverPresentationController *pop = vc.popoverPresentationController;
-    if (pop) {
+    if (pop && UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad) {
       UIView *src = web ?: top.view;
       pop.sourceView = src;
       pop.sourceRect = (w > 0 && h > 0) ? CGRectMake(x, y, w, h) : CGRectMake(CGRectGetMidX(src.bounds), CGRectGetMidY(src.bounds), 1, 1);
     }
-    [top presentViewController:vc
+    UIViewController *sheetVc = vc;
+    if (host) {
+      host.child = vc;
+      host.closed = ^{
+        // ★V250a: 「“ファイル”に保存」は、箱が先に閉じてから共有画面の完了が呼ばれる。すぐに「やめた」と答えると保存できたのに cancelled になるので、1 秒待つ
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+          if (answered) return;
+          answered = YES;
+          NSLog(@"[V241g share] cancelled by=closed ms=%.0f", (CFAbsoluteTimeGetCurrent() - t0) * 1000.0);
+          maIoDone(req, @"\"cancelled\"");
+        });
+      };
+      host.modalPresentationStyle = UIModalPresentationOverFullScreen;
+      host.transitioningDelegate = host;
+      sheetVc = host;
+    }
+    [top presentViewController:sheetVc
                       animated:YES
                     completion:^{
                       shown = YES;
                       NSLog(@"[V241g share] presented ms=%.0f", (CFAbsoluteTimeGetCurrent() - t0) * 1000.0);
                     }];
     // 記録だけ: 頼んだ直後の姿（シートが表示を遅らせると、ここでは 3 つとも 0）
-    NSLog(@"[V241g share] asked taken=%d presenting=%d being=%d", top.presentedViewController == vc ? 1 : 0, vc.presentingViewController ? 1 : 0, vc.isBeingPresented ? 1 : 0);
+    NSLog(@"[V241g share] asked taken=%d presenting=%d being=%d", top.presentedViewController == sheetVc ? 1 : 0, sheetVc.presentingViewController ? 1 : 0, sheetVc.isBeingPresented ? 1 : 0);
     // 記録だけ: 1 秒のときの姿（前の形は、ここで出ていなければ "failed" にしていた）
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-      BOOL oldFail = !answered && !vc.presentingViewController && !vc.isBeingPresented;
-      NSLog(@"[V241g share] at1s shown=%d presenting=%d being=%d oldRuleWouldFail=%d", shown ? 1 : 0, vc.presentingViewController ? 1 : 0, vc.isBeingPresented ? 1 : 0, oldFail ? 1 : 0);
+      BOOL oldFail = !answered && !sheetVc.presentingViewController && !sheetVc.isBeingPresented;
+      NSLog(@"[V241g share] at1s shown=%d presenting=%d being=%d oldRuleWouldFail=%d", shown ? 1 : 0, sheetVc.presentingViewController ? 1 : 0, sheetVc.isBeingPresented ? 1 : 0, oldFail ? 1 : 0);
     });
     // 長い上限: 60 秒たっても表示が始まらない（出ていない・出ている途中でもない）ときだけ "failed"
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(60.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-      if (!answered && !shown && !vc.presentingViewController && !vc.isBeingPresented) {
+      if (!answered && !shown && !sheetVc.presentingViewController && !sheetVc.isBeingPresented) {
         answered = YES;
         NSLog(@"[V241g share] failed by=timeout60s");
         maIoDone(req, @"\"failed\"");
@@ -583,6 +691,10 @@ void ma_rs_io_register(void (*share)(const char *, const char *, double, double,
 @implementation MAIoRegister
 + (void)load {
   ma_rs_io_register(ma_io_share, ma_io_pick, ma_io_scoped_copy, ma_io_aac_ok, ma_io_aac_encode);
+  // ★V245w (A-268): メモリの警告（間引きと書き込みは Rust）
+  [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidReceiveMemoryWarningNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+    ma_rs_io_memory_warning();
+  }];
 }
 @end
 

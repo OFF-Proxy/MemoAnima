@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "kindpanel",
+  "description": "Tone and pen kind window (desktop only): receive the list from the main window and send picks back",
+  "platforms": ["windows", "macOS", "linux"],
+  "windows": ["kindpanel"],
+  "permissions": [
+    "core:event:default"
+  ]
+}

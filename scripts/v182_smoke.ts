@@ -40,6 +40,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
+import { undoV251a } from "./v251a_undo.ts"; // ★V251a: 画像の変換は V251a の前の字で見る（下の copySrc）
 
 let pass = 0;
 let fail = 0;
@@ -1026,11 +1027,15 @@ process.on("exit", () => {
     /* 片付けの失敗は検査の結果を変えない */
   }
 });
+// ★V251a (A-277): 変換が透明度（α）を見るようになった。この検査の画像は α もばらばら＝前の字（戻しの列の undoV251a）を読む。
+//  今の字が、透明の無い画像では前と 1 バイトも違わないことは scripts/v251a_smoke.ts の [A] が直接比べる。
 function copySrc(dest: string): void {
   fs.cpSync(path.join(root, "src"), path.join(dest, "src"), {
     recursive: true,
     filter: (s) => fs.statSync(s).isDirectory() || s.endsWith(".ts") || s.endsWith(".css"),
   });
+  const ic = path.join(dest, "src/editor/imageConvert.ts");
+  fs.writeFileSync(ic, undoV251a("src/editor/imageConvert.ts", fs.readFileSync(ic, "utf8")));
 }
 const IC_REL = "src/editor/imageConvert.ts";
 async function loadIC(dir: string): Promise<Mod> {
@@ -1312,13 +1317,15 @@ const COUNTERS: Counter[] = [
 // ================= 実行 =================
 const NO_MUTANTS = process.argv.includes("--no-mutants");
 const t0 = Date.now();
-const REAL = (await import("../src/editor/imageConvert")) as Mod;
+const REAL_DIR = path.join(WORK, "real");
+copySrc(REAL_DIR);
+const REAL = await loadIC(REAL_DIR);
 const old = await loadOld("old");
 const olda = await loadOld("olda", [FIX_A]);
 if (!old.M) console.log(`SKIP この回の前の blob ${BASELINE_BLOB.slice(0, 7)} を取り出せない（${old.why}）→ blob との突き合わせを飛ばす`);
 // blob はあるのに [A] が当たらない＝基準か [A] の字面が古い。黙って (c)(d) を飛ばさず赤にする
 if (old.M) check("[S-2] の基準: この回の前の blob に [A] がちょうど 1 か所当たる", !!olda.M, olda.why);
-const ctx: Ctx = { OLD: old.M, OLDA: olda.M, OLDA_TEXT: olda.text, dir: root };
+const ctx: Ctx = { OLD: old.M, OLDA: olda.M, OLDA_TEXT: olda.text, dir: REAL_DIR };
 
 // 本物（V182_VERBOSE=1 なら赤の理由を全部出す＝報告書の表を作るとき）
 const VERBOSE = process.env.V182_VERBOSE === "1";

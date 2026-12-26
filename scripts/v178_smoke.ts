@@ -47,6 +47,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { editorFileHaving } from "./editorSource";
+import { undoV244 } from "./v244_smoke"; // ★V244 (A-220): raster.ts は TONE_TILES の最後に 10 を足しただけ＝字で戻すと前と同じ
 
 let pass = 0;
 let fail = 0;
@@ -1414,7 +1415,7 @@ const REAL = await loadTree(root, "本物");
 // [S-1]
 {
   const actual = fs.existsSync(path.join(root, "src/editor/raster.ts"))
-    ? crypto.createHash("sha256").update(fs.readFileSync(path.join(root, "src/editor/raster.ts"))).digest("hex")
+    ? crypto.createHash("sha256").update(undoV244("src/editor/raster.ts", fs.readFileSync(path.join(root, "src/editor/raster.ts"), "utf8"))).digest("hex")
     : "";
   const v = checkS1(actual);
   check("[S-1] ★src/editor/raster.ts が V174 時点から 1 バイトも変わっていない", v.ok, v.why);

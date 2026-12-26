@@ -37,6 +37,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
+import { undoV251a } from "./v251a_undo.ts"; // ★V251a: 画像の変換は V251a の前の字で見る（下の copySrc）
 
 let pass = 0;
 let fail = 0;
@@ -1700,11 +1701,15 @@ process.on("exit", () => {
     /* 片付けの失敗は検査の結果を変えない */
   }
 });
+// ★V251a (A-277): 変換が透明度（α）を見るようになった。この検査の画像は α もばらばら＝前の字（戻しの列の undoV251a）を読む。
+//  今の字が、透明の無い画像では前と 1 バイトも違わないことは scripts/v251a_smoke.ts の [A] が直接比べる。
 function copySrc(dest: string): void {
   fs.cpSync(path.join(root, "src"), path.join(dest, "src"), {
     recursive: true,
     filter: (s) => fs.statSync(s).isDirectory() || s.endsWith(".ts") || s.endsWith(".css"),
   });
+  const ic = path.join(dest, "src/editor/imageConvert.ts");
+  fs.writeFileSync(ic, undoV251a("src/editor/imageConvert.ts", fs.readFileSync(ic, "utf8")));
 }
 const IC_REL = "src/editor/imageConvert.ts";
 async function loadIC(dir: string): Promise<Mod> {
@@ -2205,14 +2210,16 @@ const COUNTERS: Counter[] = [
 
 // ================= 実行 =================
 const t0 = Date.now();
-const REAL = (await import("../src/editor/imageConvert")) as Mod;
+const REAL_DIR = path.join(WORK, "real");
+copySrc(REAL_DIR);
+const REAL = await loadIC(REAL_DIR);
 const OLD = await loadOld();
 if (!OLD) console.log(`SKIP この回の前の blob ${BASELINE_BLOB.slice(0, 7)} を取り出せない（git が無い・clone に無い）→ 凍結コピーと固定のハッシュだけで見る`);
 const OLD_INT = await loadOld(BASELINE_BLOB, "old-int", V182_INT_EDITS);
 if (!OLD_INT) console.log(`SKIP この回の前の blob に V182 の 1 点を当てた写しを作れない → 変換一式の突き合わせを飛ばす`);
 const PRE182 = await loadOld(V182_PRE_BLOB, "pre182");
 if (!PRE182) console.log(`SKIP V182 の前の blob ${V182_PRE_BLOB.slice(0, 7)} を取り出せない → 倍率 >1 の突き合わせを飛ばす`);
-const ctx: Ctx = { OLD, OLD_INT, PRE182, dir: root };
+const ctx: Ctx = { OLD, OLD_INT, PRE182, dir: REAL_DIR };
 
 if (process.argv.includes("--print-pin")) {
   // V182: 固定値を出すときは、凍結コピーの範囲だけ整数にした写しの値も並べる（食い違えば貼らない）

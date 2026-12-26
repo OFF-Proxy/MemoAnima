@@ -774,6 +774,7 @@ const ALLOW_BY_FILE: Record<string, string[]> = {
   "src/editor/raster.ts": [
     "ベタ", "整列ドット", "横線", "縦線", "市松", "ベタ抜き", "斜め格子",
     "ドット疎", "網点", "斜め網掛け", "格子", "クロスドット",
+    "斜め線", "波線", "レンガ", "水玉", "ディザ", "ざらざら", // V244 (A-220)
     // 文字ツールの禁則処理に使う**約物の文字クラス**。表示文字列ではなくデータ
     "ー〜～…‥―（）()「」『』【】［］[]｛｝{}〈〉《》−-＝=＿_",
   ],
@@ -1352,6 +1353,9 @@ function jaLiterals(
   const WORKOPS_LABELS = ["写す（PV6）", "読む（Rust→JS）", "組み立て", "読む（オートセーブ）", "書く（新しく保存・Rust）", "書く（上書き・Rust）", "読む（確かめ・Rust）", "オートセーブを書く（Rust）"];
   /** ★V225: 設定の画面の言語の名前（その言語の字で出す・訳さない＝PC の設定の画面の言語の名前と同じ扱い。ハングルは検査が拾わない） */
   const SETTINGS_LANG_NAMES = ["日本語", "简体中文", "繁體中文"];
+  /** ★V245q: ギャラリーから取り込んだ作品を入れるアルバムの名前。フォルダの名前として 7 言語で同じ字に決めている（REQ_mobile_m5_gallery §5-1）ので辞書に入れない。
+   *  外すのはこの 1 つの字だけ（gallery/rules.ts の中）。ほかの直書きを足すと赤になる */
+  const GALLERY_ALBUM_FIXED = ["ギャラリーから"];
   const hard: string[] = [];
   for (const [name, src] of files) {
     if (MB_EXEMPT_DIRS.some((d) => name.startsWith(d))) continue;
@@ -1360,6 +1364,7 @@ function jaLiterals(
       if (hh.internal) continue;
       if (name === "src/mobileApp/entry.ts" && ex.has(hh.line)) continue;
       if (name === "src/mobileApp/workOps.ts" && WORKOPS_LABELS.includes(hh.text)) continue;
+      if (name === "src/mobileApp/gallery/rules.ts" && GALLERY_ALBUM_FIXED.includes(hh.text)) continue;
       if (name === "src/mobileApp/settings/settingsScreen.ts" && SETTINGS_LANG_NAMES.includes(hh.text)) continue;
       hard.push(`${name}:${hh.line} ${JSON.stringify(hh.text.slice(0, 60))}`);
     }

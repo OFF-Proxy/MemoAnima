@@ -1,2 +1,5 @@
 /* V231 (M-4・IO27): 共有シートの「ビデオを保存」「画像を保存」で、写真に足す許可を聞くときの説明 */
 "NSPhotoLibraryAddUsageDescription" = "내보낸 동영상과 이미지를 '사진'에 저장할 때 사용합니다.";
+/* V245t (A-262): アプリの中のギャラリーの確かめの箱のボタン（OS の言語に従う） */
+"MAGalleryDialogOK" = "확인";
+"MAGalleryDialogCancel" = "취소";

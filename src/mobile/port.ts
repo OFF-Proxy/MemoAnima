@@ -250,6 +250,10 @@ export interface MobilePort {
   settingsMerge(values: Record<string, unknown>): Promise<void>;
   /** V220: ログに 1 行（Rust が改行と制御文字を落とし、置き場のパスを伏せ、長さを切る）。★作品名・パス・作品の中身を渡さない（W-10） */
   logAppend(line: string): Promise<void>;
+  /** ★V245w: 記録の 2 世代を書き出し用の一時の場所へ置き、名札を返す（`name` は memoanima-log-年月日-時分秒。場所は Rust が決める） */
+  logExport(name: string): Promise<string>;
+  /** ★V246f (部D・A21): Android だけ。決まった 3 つのページ（terms・privacy・external）を OS のブラウザで開く（URL は渡さない・アプリからは通信しない）。開けなければ断る */
+  openExternal(which: "terms" | "privacy" | "external"): Promise<void>;
   // ---- V224 (M-2c・V211b の F2): ライブラリの命令。場所は Rust が決める（試験用のライブラリを開いている間は試験用の側）。パスを渡さない・受けない ----
   /** アルバムと作品の一覧（PC の list_albums と scan_library を Rust が決めた場所で。並べ替えは画面がする） */
   libraryList(): Promise<LibraryList>;
@@ -317,6 +321,10 @@ export function makeMobilePort(invoke: InvokeLike): MobilePort {
     },
     logAppend: async (line) => {
       await call<null>(invoke("mobile_log_append", { args: { line } }));
+    },
+    logExport: (name) => call<string>(invoke("mobile_log_export", { args: { name } })),
+    openExternal: async (which) => {
+      await call<null>(invoke("mobile_open_external", { args: { which } }));
     },
     libraryList: () => call<LibraryList>(invoke("mobile_library_list")),
     libraryStamp: () => call<string>(invoke("mobile_library_stamp")),

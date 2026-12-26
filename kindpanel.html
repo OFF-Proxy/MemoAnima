@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="stylesheet" href="/src/styles.css" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- ★V244b (A-226・REQ_pc_next §9-1): トーンとペンの種類の別ウィンドウ。中身はメモアニマの窓が送る写しを描くだけ（src/kindpanel/main.ts） -->
+    <title>MemoAnima</title>
+    <script type="module" src="/src/kindpanel/main.ts" defer></script>
+  </head>
+
+  <body class="kpw">
+    <div class="kindpanel kp-win" id="kp-win" role="region">
+      <div class="kp-bar">
+        <b class="kp-title"></b>
+        <button class="minibtn kp-dockback" type="button"></button>
+        <button class="minibtn kp-close" type="button"></button>
+      </div>
+      <div class="kp-body"><div class="tex kp-list"></div></div>
+      <div class="kp-name"></div>
+    </div>
+  </body>
+</html>

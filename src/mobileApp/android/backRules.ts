@@ -5,8 +5,22 @@
 // ★描く画面（B-1）: 箱（確認・お知らせ・選ばせる・名前・小窓）→［やめる］と同じ ／ 設定の画面 → 閉じる ／
 //  描いている途中・変形の途中・重い処理の間 → 何もしない ／ 一時的に開くもの（その他のメニュー・まとめたボタンの一覧・長押しの帯・ツールの帯）→ 閉じる ／
 //  パネル（横・縦）→ 閉じる ／ 広げたタイムラインの島 → 閉じる ／ どれも無ければ画面の［戻る］と同じ道。
+// ★ギャラリー（V246・要件 §3-4）: ギャラリーが出ているときは、ネイティブの WebView が画面の一番上にあるので、描く画面・ライブラリのどの手より先に受ける
+//  （ギャラリーが出ている間だけ手を登録する＝いちばん新しい手が先に呼ばれる。gallery/galleryScreen.ts）。ギャラリーの中で戻れれば戻る → 戻れなければギャラリーを隠す
+//  （ライブラリか描く画面へ・描く画面はそのまま残る）。出ていなければ受けない。
 // ★ライブラリ（B-2）: 箱 →［やめる］／開いている途中 → 何もしない ／ 全画面 → やめる ／ 設定の画面 → 閉じる ／ 浮かぶもの → 閉じる ／
 //  どれも無ければ受けない（＝裏へ回す）。
+
+/** ★V246: ギャラリーの戻るボタンの手の決まり（ギャラリーが出ているか・ギャラリーの中で戻れるか）。画面を持たない */
+export interface GalleryBackState {
+  shown: boolean;
+  canGoBack: boolean;
+}
+export type GalleryBackStep = "back" | "close" | "none";
+export function galleryBackStep(g: GalleryBackState): GalleryBackStep {
+  if (!g.shown) return "none";
+  return g.canGoBack ? "back" : "close";
+}
 
 /** 箱を外から閉じた結果（ui/dialogs.ts の closeTopDialog）。"kept"＝出ているが閉じない（「やめる」を決められない箱） */
 export type DialogClose = "none" | "closed" | "kept";
@@ -69,18 +83,21 @@ export interface EditorOpenThings {
   heavy: boolean;
   /** その他のメニュー・まとめたボタンの一覧・コマを長押しの帯・ツールの帯 */
   transient: boolean;
+  /** ★V252a: レイヤーの［選択］の形（パネルより先に終える） */
+  selecting?: boolean;
   /** パネル（横・縦） */
   panel: boolean;
   /** 広げたタイムラインの島 */
   island: boolean;
 }
 
-export type EditorCloseTarget = "busy" | "transient" | "panel" | "island" | "none";
+export type EditorCloseTarget = "busy" | "transient" | "select" | "panel" | "island" | "none";
 
 /** ★B-1 の 3・4 と「何もしない」の間: 上に見えている物から 1 つ */
 export function editorCloseTarget(s: EditorOpenThings): EditorCloseTarget {
   if (s.touching || s.transforming || s.heavy) return "busy";
   if (s.transient) return "transient";
+  if (s.selecting) return "select";
   if (s.panel) return "panel";
   if (s.island) return "island";
   return "none";

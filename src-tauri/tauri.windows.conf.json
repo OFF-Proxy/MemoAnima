@@ -1,5 +1,17 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "windows": [
+      {
+        "title": "メモアニマ (MemoAnima)",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 900,
+        "minHeight": 540,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,msWebView2EnableMinimalWindow --autoplay-policy=no-user-gesture-required"
+      }
+    ]
+  },
   "bundle": {
     "fileAssociations": [
       {

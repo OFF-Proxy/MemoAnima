@@ -34,6 +34,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { readEditorSource } from "./editorSource";
+import { undoV244 } from "./v244_smoke";
 
 let pass = 0;
 let fail = 0;
@@ -131,7 +132,8 @@ const checkS1 = (actual: string): V => {
   return ok();
 };
 {
-  const v = checkS1(sha256("src/editor/raster.ts"));
+  // ★V244 (A-220): TONE_TILES の最後に 10 のトーンを足した。描く関数は変えていない＝足した 10 を字で戻すと V174 と同じハッシュ
+  const v = checkS1(crypto.createHash("sha256").update(undoV244("src/editor/raster.ts", fs.readFileSync(path.join(root, "src/editor/raster.ts"), "utf8"))).digest("hex"));
   check("[S-1] ★src/editor/raster.ts が V174 時点から変わっていない", v.ok, v.why);
 }
 

@@ -28,6 +28,7 @@ import {
   PIXELS,
   W,
   H,
+  normPitch,
   type Project,
   type Frame,
   type IndexBuf,
@@ -352,6 +353,8 @@ export async function encodePV6(
                 syncMode: p.audio.bgm.syncMode,
                 baseSpeedIndex: p.audio.bgm.baseSpeedIndex,
                 name: p.audio.bgm.name,
+                // V244s: 声の高さ。0・無いは鍵ごと書かない（undefined は JSON.stringify が落とす）＝高さの無い作品の保存のバイトは前と同じ
+                pitch: normPitch(p.audio.bgm.pitch),
               }
             : null,
           se: p.audio.se.map((s) => ({
@@ -362,6 +365,7 @@ export async function encodePV6(
             data: b64(s.data),
             volume: s.volume,
             muted: s.muted,
+            pitch: normPitch(s.pitch), // V244s: 0・無いは書かない
           })),
         }
       : undefined,

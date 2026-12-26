@@ -23,7 +23,8 @@ import { PlayClock, type PlayHost, type PlayPaused, type BgmPlan } from "./playC
 // V195 (A-98): 拡大したとき隅を窓の真ん中まで（余白の形と、倍率を変えても真ん中の点を残す計算）
 import { panLayout, anchorAt, scrollFor, fitZoom, panNeeded, type PanGeom } from "./stagePan";
 // V192 (A-93): コマ一覧・小さいプレビュー・音の窓のプレビューは「実際の画素」で出す（縮めるときは面積平均・広げるときは整数倍）
-import { presentFit, fitFor, fitKey, watchFit, rgbaOf, releaseCanvas, type DisplayFit } from "./scaledView";
+import { presentFit, fitFor, fitKey, watchFit, currentDpr, rgbaOf, releaseCanvas, type DisplayFit } from "./scaledView";
+import { paintDotPreview, customChipColor, readKindPanelSetting, sanitizeKindAct, sanitizeKindWin, KIND_DOCK_TRACK, KIND_DOCK_MIN_STAGE, KIND_TONE_SAMPLE, type KindAct, type KindForm, type KindSnap, type KindWinGeom } from "./kindShared"; // ★V244b (A-226)
 // V164: 設定・入力の丸め（純関数だけの一枚。Node から import できる＝スモークが見張る）
 import {
   ADD_FRAMES_MAX,
@@ -78,7 +79,7 @@ import {
 } from "./audio";
 import type { SeTrack, } from "./model"; // ★V233: BgmTrack と sanitizeAudio は［適用］の中身と一緒にコアへ（applyBgmTrack）
 import { createSlider, SliderHandle } from "../ui/slider";
-import { t } from "../i18n";
+import { t, getLang } from "../i18n";
 // V171: 線画アイコン（絵文字は OS で絵が変わるので、インライン SVG・currentColor に）
 import { icon, iconHtml, iconLabelHtml, setIconLabel, type IconId } from "../icons";
 import { errText } from "../ui/errText";
@@ -175,9 +176,14 @@ const MUTED_OPACITY = "0.4";
 const STRIP_HOVER_MS = 150;
 // M14 (S-1): ボタンから離れてからストリップを畳むまでの猶予（ボタン→ストリップへ渡る間の隙間で消えないように）
 const STRIP_CLOSE_MS = 140;
-// M17: マイ柄チップのプレビュー（32×32 バッキング→CSS ×2・透明は 4px 市松）。実機判断で調整する定数
-const CUSTOM_CHIP_PX = 32;
-const CUSTOM_CHIP_CHECKER = 4;
+// M17: マイ柄チップのプレビューの透明の市松（4 ドット）は ★V244b から kindShared.ts の CUSTOM_CHIP_CHECKER（別ウィンドウの頁と分け合う）
+// ★V244 (A-219・REQ_pc_next §7-1 の 1・8): トーンの見本の大きさ（CSS の px）。13×13 ドットを 2 倍＝26・マイ柄は 32×32 ドットを 2 倍＝64（V159）
+const TONE_CHIP_CSS = 26;
+/** ★V244 (A-222・§7-3 の 7): 別のパネルの見本＝18×18 ドットを 2 倍 */
+const TONE_CHIP_PANEL_CSS = 36;
+const CUSTOM_CHIP_CSS = 64;
+
+// ★V244b: トーンの見本の描き方（paintDotPreview）は kindShared.ts へ移した（別ウィンドウの頁も同じ描き方をする・中身は同じ字）
 // M5-4 B-3: ペンは「ベタ＋スプレー系」のみに整理。
 // 旧 dot(点線)・halftone(網点=ブラシのトーンへ)は撤去、rough(かすれ)は sand（スプレー粗）へ集約・廃止。
 // 既存作品の画素は不変（ツール状態は保存対象外・UIのみの整理）。
@@ -192,12 +198,25 @@ function escHtml(s: string): string {
 
 // M12-1b: 表示名は i18n のキーで持つ（値は ja.ts。t() は使う直前に呼ぶ＝言語切替に追従する）
 // **動的キーの規約**: 変数で引くキーは `*Key: "…"` という名前のプロパティで持つ（検査4 がこの形を見る）
-// V171: 絵文字（━ ░ ▒）→ 線画アイコンの id（質感の見本として線画で描いてある）
-const TEXTURES: { key: PenTexture; labelKey: string; icon: IconId }[] = [
-  { key: "solid", labelKey: "ed.pen.tex.solid.title", icon: "tex-solid" },
-  { key: "spray", labelKey: "ed.pen.tex.spray.title", icon: "tex-spray" },
-  { key: "sand", labelKey: "ed.pen.tex.sand.title", icon: "tex-sand" },
+// ★V244 (A-219): アイコンの四角をやめて名前のボタンに（種類が増えても見分けられる）
+const TEXTURES: { key: PenTexture; labelKey: string }[] = [
+  { key: "solid", labelKey: "ed.pen.tex.solid.title" },
+  { key: "spray", labelKey: "ed.pen.tex.spray.title" },
+  { key: "sand", labelKey: "ed.pen.tex.sand.title" },
 ];
+
+/** ★V244b (A-226): 別ウィンドウへ送るトーンの柄（絵の左上から KIND_TONE_SAMPLE 四方・"1"＝塗る）。柄は変わらないので id ごとに 1 回だけ作る */
+const toneBitsCache = new Map<string, string>();
+function toneBits(tone: R.ToneDef): string {
+  let b = toneBitsCache.get(tone.id);
+  if (b === undefined) {
+    const n = KIND_TONE_SAMPLE;
+    let s = "";
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) s += !tone.tile || R.toneAt(tone.tile, x, y) ? "1" : "0";
+    toneBitsCache.set(tone.id, (b = s));
+  }
+  return b;
+}
 
 /** ★V216b (A-126・要件 docs/REQ_prerelease_fixes_v2_0_0.md §2-1): **その作品のファイル**（1 つのパス）。
  *  ライブラリで開いた `.memoanima`・保存に成功したら Rust が返したパス。ほか（.kwz／.ppm／.animemo・新規メモ・ドロップ）は持たない（null）。
@@ -360,6 +379,19 @@ export interface EditorCallbacks extends CoreCallbacks {
   onSideFoldChange?: (fold: SideFold) => void;
   /** M14 (S-3): 右パネルの「種類/トーン」一覧の開閉が変わったら settings.json へ保存する（同じ流儀） */
   onToneOpenChange?: (open: boolean) => void;
+  /** ★V244b (A-226): 一覧の形（閉じる・並べる・別ウィンドウ）と、最後に使った形と、別ウィンドウの場所と大きさが変わったら settings.json（`kindPanel`）へ保存する */
+  onKindPanelChange?: (v: { mode: "closed" | KindForm; last: KindForm; win?: KindWinGeom }) => void;
+  /** ★V244b (A-226・§9-1 の 4〜7): 別ウィンドウの口（main.ts が Rust の kindwin.rs と Tauri のイベントにつなぐ）。無ければ別ウィンドウは使わない
+   *  - open: 作る（作れたら true）・close: 閉じる（無ければ何もしない）・title: 題を書き直す・send: 写しを送る・focusMain: メモアニマの窓へフォーカスを戻す */
+  kindWindow?: {
+    open: (title: string, geom: KindWinGeom | null) => Promise<boolean>;
+    close: () => void;
+    title: (title: string) => void;
+    send: (snap: KindSnap) => void;
+    focusMain: () => void;
+  };
+  /** ★V243 (A-139): 描き味（手ブレ補正・筆圧・ピクセル格子）を変えた。設定のキーは stabilizer・pressure・pixelGrid（モバイルの設定の表と分け合える名前） */
+  onFeelChange?: (feel: { stabilizer: boolean; pressure: boolean; pixelGrid: boolean }) => void;
   /** ライブラリ保存（Rust呼び出し）を委譲 */
   // V163: V161-B の Rust 側 gzip（gzBegin/gzChunk/gzAbort/saveProjectGz）は撤去した。
   // PV6 は Worker が完成品（68.7MB 級）を返すので、従来の saveProject（1回の raw ボディ）で足りる
@@ -900,6 +932,7 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
     //（applyZoom より前＝復元後の stage 寸法で倍率を決める）。スプリッターの配線もここで
     this.bindSplitters();
     this.applyLayout();
+    this.ensureDockFits(); // ★V244b (A-226・§9-1 の 3)
     // M11-13/16: 隠す/出す（hudHidden）は**セッションを跨いで持ち越す**状態なので、上の表示リセット
     //（previewLarge/回転/ズーム）とは別に、設定から復元した値をここで DOM へ反映する。
     // ストロークの自動非表示は**持ち越さない**（前の作品で押しっぱなしのまま閉じても薄いまま始まらない）
@@ -931,6 +964,7 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
     this.resizeObs = new ResizeObserver(() => {
       requestAnimationFrame(() => {
         if (!this.mounted) return;
+        this.ensureDockFits(); // ★V244b (A-226): 窓を縮めて絵の場所が足りなくなったら別ウィンドウへ（並べた列の幅が外れてもう一度ここへ来る）
         this.applyZoom();
         this.renderCanvas();
       });
@@ -943,6 +977,8 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
     this.filmFitWatch?.(); // 念のため（unmount を通らずに mount し直しても 2 重に見張らない）
     this.miniFitWatch?.();
     this.filmFitWatch = watchFit($("#ed-film"), () => this.refitFilm());
+    this.tonePreviewWatch?.();
+    this.tonePreviewWatch = watchFit(document.documentElement, () => this.refitTonePreviews()); // ★V244: 密度が変わると窓の CSS の大きさも変わる
     this.miniFitWatch = watchFit($("#ed-mini"), () => {
       this.miniFit = null;
       if (this.miniShown()) this.paintMini();
@@ -1037,6 +1073,16 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
     this.filmFitWatch = null;
     this.miniFitWatch?.();
     this.miniFitWatch = null;
+    this.tonePreviewWatch?.(); // ★V244
+    this.tonePreviewWatch = null;
+    // ★V244b (A-226): 描く画面を閉じたら並べた列も別ウィンドウも消える（形は kindForm と設定が覚えていて、次に開いたとき同じ形で出る）
+    this.removeKindPanel();
+    this.closeKindWindow();
+    if (this.kindGeomTimer != null) {
+      window.clearTimeout(this.kindGeomTimer);
+      this.kindGeomTimer = null;
+      this.saveKindPanel();
+    }
     this.apFitWatch?.();
     this.apFitWatch = null;
     if (this.refitFilmTimer != null) {
@@ -1327,27 +1373,70 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
             : t("ed.tool.audio.summaryExt.title", { name, count });
   }
 
-  /** M5-4 B-3/M5-5 T-3: ペン=テクスチャ3種 / ブラシ・バケツ=トーンピッカー（2列・大小並び・各自独立記憶） */
+  /** ★V244 (§7-1 の 8): いま一覧に出ている見本の描き手と、描いたときの密度（密度が変わったら描き直す） */
+  private tonePreviews: (() => void)[] = [];
+  private tonePreviewDpr = 0;
+  private tonePreviewWatch: (() => void) | null = null;
+  private addTonePreview(paint: () => void) {
+    this.tonePreviews.push(paint);
+    this.tonePreviewDpr = currentDpr();
+    paint();
+  }
+  /** 別の画面へ窓を動かした・表示の拡大を変えた → 見本を今の密度で描き直す（選択・開閉・スクロールはそのまま） */
+  private refitTonePreviews() {
+    if (this.tonePreviewDpr === currentDpr()) return;
+    this.tonePreviewDpr = currentDpr();
+    for (const paint of this.tonePreviews) paint();
+  }
+
+  /** M5-4 B-3/M5-5 T-3: ペン=テクスチャ3種 / ブラシ・バケツ=トーンピッカー（★V244: 小さな四角の並び・各自独立記憶） */
   protected override rebuildTexPicker() {
     const head = document.querySelector("#ed-texhead") as HTMLElement | null;
     const tex = document.querySelector("#ed-tex") as HTMLElement | null;
     if (!head || !tex) return;
+    this.tonePreviews = [];
+    const mode = this.kindMode();
+    head.textContent = this.kindHeadText(mode);
+    // M11-24: 「ベタ=全部消す」は title へ逃がす（画面に出しっぱなしにしない）
+    head.title = mode === "eraser" ? t("ed.tone.head.eraser.title") : "";
+    if (this.kindPanelOpen) {
+      // ★V244 (A-222・§7-3 の 2): 一覧を開いている間、ここは選んでいる 1 つの 1 行だけ
+      // ★V244b (A-226): 並べた列（dock）か別ウィンドウ（window）のどちらかに一覧を出す
+      this.renderKindOne(tex, mode);
+      if (this.kindForm === "dock") this.renderKindPanel(mode);
+      else this.syncKindWindow();
+    } else {
+      tex.classList.remove("kindone");
+      this.buildKindList(tex, mode, TONE_CHIP_CSS);
+    }
+    // M14 (S-3): 折りたたみ状態を反映（head.textContent を書き直したので折りたたみマークも付け直す）
+    this.applyToneFold();
+    this.placeKindToggle(head);
+  }
+
+  /** ★V244 (A-222): いまの道具が選ぶ種類。図形はペンの種類で描く（前から）ので pen と同じ。種類の無い道具は none */
+  private kindMode(): "brush" | "fill" | "eraser" | "pen" | "none" {
+    const k = this.tool;
+    if (k === "brush" || k === "fill" || k === "eraser") return k;
+    return k === "pen" || k === "shape" ? "pen" : "none";
+  }
+  /** 一覧の見出し。種類の無い道具では、前からペンの種類を出している */
+  private kindHeadText(mode: "brush" | "fill" | "eraser" | "pen" | "none"): string {
+    // M11-24: 見出しは道具名を繰り返さない（選んでいる道具は左の道具列で分かる）
+    return mode === "brush"
+      ? t("ed.tone.head.brush.label")
+      : mode === "fill"
+        ? t("ed.tone.head.fill.label")
+        : mode === "eraser"
+          ? t("ed.tone.head.eraser.label")
+          : t("ed.pen.kind.label");
+  }
+
+  /** 種類の一覧を入れ物 tex に組む（右の列と別のパネルで同じもの＝選ぶ手続きも同じ）。chip＝見本の大きさ（CSS の px） */
+  private buildKindList(tex: HTMLElement, mode: "brush" | "fill" | "eraser" | "pen" | "none", chip: number) {
     tex.innerHTML = "";
-    // M11-14: 消しゴムにも同じピッカーを出す（かすり消し）。選択はツールごとに独立記憶
-    const toneMode =
-      this.tool === "brush"
-        ? "brush"
-        : this.tool === "fill"
-          ? "fill"
-          : this.tool === "eraser"
-            ? "eraser"
-            : null;
-    if (toneMode) {
-      // M11-24: 見出しは道具名を繰り返さない（選んでいる道具は左の道具列で分かる）。
-      // 「ベタ=全部消す」は title へ逃がす（画面に出しっぱなしにしない）
-      head.textContent =
-        toneMode === "brush" ? t("ed.tone.head.brush.label") : toneMode === "fill" ? t("ed.tone.head.fill.label") : t("ed.tone.head.eraser.label");
-      head.title = toneMode === "eraser" ? t("ed.tone.head.eraser.title") : "";
+    if (mode === "brush" || mode === "fill" || mode === "eraser") {
+      const toneMode = mode;
       tex.classList.add("tonegrid");
       // ★V165 (D-2): かすり消しは「見えているのに何ができるか分からない」（意見シート#2/#3）。
       //  補足を `head.title` に逃がしていたので**マウスを乗せないと読めず**、ペンタブでは事実上
@@ -1361,59 +1450,31 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
             ? this.fillToneId
             : this.eraserToneId;
       const setId = (id: string) => this.setToneIdFor(toneMode, id); // ★V214: どの道具の枠に書くかはコア
-      // M11-19→M11-24: グループの区切り。**文字は出さない**（「ざこメモの柄／メモアニマの柄」は削除・
-      // 作者指摘）。並び・id・タイルは一切変えない。斜め格子（diag-grid）の下に細い線を1本だけ引いて、
-      // 3DS 由来の柄と本アプリで足した柄の切れ目だけ残す（先頭には引かない＝上に何も無いので不要）。
-      // 2列グリッドの行またぎを起こさないよう区切りは 1行ぶち抜き（.tone-sep・grid-column: 1 / -1）。
-      // 選択の付け外しは .tone-btn を querySelectorAll しているので、区切りが混ざっても壊れない
-      const sep = () => {
-        const s = document.createElement("div");
-        s.className = "tone-sep";
-        tex.appendChild(s);
-      };
       // M16 (D-1): 「🔀 コマでずらす」トグル（トーン欄の先頭に1行ぶち抜きで）。既定オフ・settings に記憶。
       // 📌全コマ共通レイヤーは1バッファなので揺れない旨を title に書く（仕様）
       this.appendDitherRow(tex);
       // M12-1c-2: ループ変数は tone（`t` は翻訳関数。M12-1b の TEXTURES と同じ作法）
       for (const tone of R.TONE_TILES) {
         const d = document.createElement("button");
-        // M11-14b: 大/小のペアを**同じ行**に揃えるため、ペアを持たない柄（ベタ・斜め格子）は
-        // 2列ぶちぬきにする。REQ §9 の並びをそのまま2列に流すと、ベタ（1個）と
-        // ベタ抜き系（3個）が奇数なので、以降のペアが全部行をまたいでしまう。
-        // ベタ抜きドット/（疎）は同グループの2個で1行に収まる
-        const wide = tone.tile === null || tone.id === "diag-grid";
-        d.className =
-          "tone-btn" + (wide ? " tone-wide" : "") + (tone.id === getId() ? " on" : "");
+        // ★V244 (A-219): 30px 以上の四角に 13×13 ドット（2 倍）の見本だけ。並びは TONE_TILES の順のまま・
+        // 2 列ぶち抜き（ベタ・斜め格子）と区切り線はやめた。名前は title と aria-label
+        d.className = "tone-btn" + (tone.id === getId() ? " on" : "");
         d.title = t(tone.nameKey);
-        // スウォッチ: **横長**（8×8タイル × 横6 × 縦2 リピート）→ CSS ×2 pixelated。
-        // V158 (L-3): 32×32 の正方形から **48×16** へ。柄は 8×8 の繰り返しなので、
-        // 横 6 回・縦 2 回も見えれば十分に見分けられる（正方形は縦に 4 回ぶん無駄に高かった）。
-        // チップの高さが 78px → 46px になり、22種＋マイ柄のスクロール量がほぼ半分になる。
-        // 2列ぶちぬきの柄は従来どおり 72×16（高さがそろって行が乱れない）
+        d.setAttribute("aria-label", t(tone.nameKey));
         const cv = document.createElement("canvas");
-        cv.width = wide ? 72 : 48;
-        cv.height = 16;
-        const ctx = cv.getContext("2d")!;
-        // V158 (C-2): 配色から読む（夜の紙では地が暗く・柄が明るくなって、そのまま見分けられる）
-        ctx.fillStyle = uiColor("--panel", "#ffffff");
-        ctx.fillRect(0, 0, cv.width, cv.height);
-        ctx.fillStyle = uiColor("--ink", "#2c2621");
-        for (let y = 0; y < cv.height; y++)
-          for (let x = 0; x < cv.width; x++)
-            if (!tone.tile || R.toneAt(tone.tile, x, y)) ctx.fillRect(x, y, 1, 1);
+        this.addTonePreview(() => this.paintTone(cv, chip, tone));
         d.appendChild(cv);
         d.addEventListener("click", () => {
           setId(tone.id);
           tex.querySelectorAll(".tone-btn").forEach((e) => e.classList.remove("on"));
           d.classList.add("on");
+          this.kindPicked();
         });
         tex.appendChild(d);
-        if (tone.id === "diag-grid") sep(); // 斜め格子の下に区切り線（文字なし）
       }
       // M17: 末尾に「マイ柄」節（登録があるときだけ）
       this.appendCustomToneSection(tex, toneMode, getId, setId);
     } else {
-      head.textContent = t("ed.pen.kind.label");
       tex.classList.remove("tonegrid");
       // M12-1b: ループ変数は tx（`t` は翻訳関数）
       for (const tx of TEXTURES) {
@@ -1421,11 +1482,13 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
         // M17: マイ柄を選んでいる間はどの texture も押された表示にしない
         d.className = "tx" + (tx.key === this.texture && !this.penToneId ? " on" : "");
         d.title = t(tx.labelKey);
-        d.replaceChildren(icon(tx.icon)); // V171: 線画アイコン（currentColor）
+        d.setAttribute("aria-label", t(tx.labelKey));
+        d.textContent = t(tx.labelKey); // ★V244: 名前のボタン
         d.addEventListener("click", () => {
           this.pickPenTexture(tx.key); // ★V214: 中身はコア
           tex.querySelectorAll(".tx, .tone-btn").forEach((e) => e.classList.remove("on"));
           d.classList.add("on");
+          this.kindPicked();
         });
         tex.appendChild(d);
       }
@@ -1439,8 +1502,493 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
         }
       );
     }
-    // M14 (S-3): 折りたたみ状態を反映（head.textContent を書き直したので折りたたみマークも付け直す）
-    this.applyToneFold();
+  }
+
+  /** ★V244 (A-222): 並べた列で選んだら、右の列の 1 行と列の下の名前を今の値に合わせる（一覧は作り直さない）。
+   *  ★V244b: 別ウィンドウの形では、別ウィンドウへ今の写しを送り直す */
+  private kindPicked() {
+    if (!this.kindPanelOpen) return;
+    const tex = document.getElementById("ed-tex");
+    if (tex) this.renderKindOne(tex, this.kindMode());
+    this.updateKindName(null);
+    if (this.kindForm === "window") this.syncKindWindow();
+  }
+
+  /** いま選んでいる種類の名前（マイ柄は「マイ柄 番号」） */
+  private currentKindName(mode: "brush" | "fill" | "eraser" | "pen"): string {
+    const id = mode === "brush" ? this.brushToneId : mode === "fill" ? this.fillToneId : mode === "eraser" ? this.eraserToneId : this.penToneId;
+    const n = this.customTones.findIndex((ct) => CT.customToneKey(ct.id) === id);
+    if (n >= 0) return `${t("ed.tone.custom.head.label")} ${n + 1}`;
+    if (mode === "pen") {
+      const tx = TEXTURES.find((x) => x.key === this.texture);
+      return tx ? t(tx.labelKey) : "";
+    }
+    const tone = R.toneById(id);
+    return tone ? t(tone.nameKey) : "";
+  }
+
+  /** 右の列の 1 行（見本と名前＋「別のパネルで選べます」） */
+  private renderKindOne(tex: HTMLElement, mode: "brush" | "fill" | "eraser" | "pen" | "none") {
+    tex.classList.remove("tonegrid");
+    tex.classList.add("kindone");
+    tex.innerHTML = "";
+    this.tonePreviews = this.tonePreviews.filter((p) => !this.kindOnePaint || p !== this.kindOnePaint);
+    this.kindOnePaint = null;
+    const note = document.createElement("span");
+    note.className = "kindone-note";
+    if (mode === "none") {
+      note.textContent = t("ed.kindPanel.none.msg");
+      tex.appendChild(note);
+      return;
+    }
+    const id = mode === "brush" ? this.brushToneId : mode === "fill" ? this.fillToneId : mode === "eraser" ? this.eraserToneId : this.penToneId;
+    const ct = this.customTones.find((c) => CT.customToneKey(c.id) === id);
+    const tone = mode === "pen" || ct ? null : R.toneById(id);
+    if (ct || tone) {
+      const box = document.createElement("span");
+      box.className = "kindone-chip";
+      const cv = document.createElement("canvas");
+      this.kindOnePaint = () => (ct ? this.paintCustomTone(cv, TONE_CHIP_CSS, ct) : this.paintTone(cv, TONE_CHIP_CSS, tone!));
+      this.addTonePreview(this.kindOnePaint);
+      box.appendChild(cv);
+      tex.appendChild(box);
+    }
+    const name = document.createElement("b");
+    name.className = "kindone-name";
+    name.textContent = this.currentKindName(mode);
+    // ★V244b (§9-1 の 9): どこで選べるかを形ごとに（並べた列＝「横の列で選べます」・別ウィンドウ＝「別のウィンドウで選べます」）
+    note.textContent = t(this.kindForm === "window" ? "ed.kindPanel.sideWindow.hint" : "ed.kindPanel.side.hint");
+    tex.append(name, note);
+  }
+  private kindOnePaint: (() => void) | null = null;
+  private paintTone(cv: HTMLCanvasElement, css: number, tone: R.ToneDef) {
+    // V158 (C-2): 配色から読む（夜の紙では地が暗く・柄が明るくなって、そのまま見分けられる）
+    const paper = uiColor("--panel", "#ffffff");
+    const ink = uiColor("--ink", "#2c2621");
+    paintDotPreview(cv, css, (x, y) => (!tone.tile || R.toneAt(tone.tile, x, y) ? ink : paper));
+  }
+  /** 市松（透明の見え方）の上に柄をタイル敷き（w,h 周期でそのまま繰り返す＝塗ったときの見え方） */
+  private paintCustomTone(cv: HTMLCanvasElement, css: number, ct: CT.CustomTone) {
+    // ★V244b: 色の決め方は kindShared.ts の customChipColor（別ウィンドウの頁と同じ字・式は前と同じ）
+    paintDotPreview(cv, css, (x, y) => customChipColor(ct, x, y));
+  }
+
+  // ================= ★V244b (A-226・REQ_pc_next §9-1): トーンとペンの種類の一覧を、右の列の横に並べる・別ウィンドウに切り離す =================
+  // V244 の浮いたパネル（描く画面の中に浮く・題の帯を引いて動かす）はやめた（作者・2026-12-13「普通に邪魔でした」）。形は 3 つ:
+  //  - 閉じる（kindForm＝null）
+  //  - 並べる（"dock"）: .ed-main の列 5（右の列の左・styles.css の .kp-dock）。絵の場所はそのぶん狭くなる＝絵に重ならない
+  //  - 別ウィンドウ（"window"）: Rust（kindwin.rs）が作る OS の窓。中身は main の写し（kindSnapshot）を描くだけで、選ぶ手続きは main が呼ぶ（onKindAct）
+  // 設定 `kindPanel`＝{ mode: "closed" | "dock" | "window", last: 最後に使った形, win?: 別ウィンドウの場所と大きさ（物理の画素）}
+  private kindPanelOpen = false; // どちらかの形で開いている（右の列は「選んでいる 1 つ」の 1 行になる）
+  private kindForm: KindForm | null = null;
+  private kindLast: KindForm = "dock";
+  private kindWin: KindWinGeom | null = null;
+  private kindWinLive = false; // 別ウィンドウが今ある
+  private kindWinOpening = false; // 作っている途中
+  private kindWinSelfClose = false; // こちらから閉じた（描く画面を閉じた・並べるに戻した）＝閉じた知らせで形を「閉じる」にしない
+  private kindWinNarrow = false; // 狭いので並べずに別ウィンドウにした＝お知らせは別ウィンドウが開けてから出す（開けなかったときは別のお知らせ）
+  private kindGeomTimer: number | null = null;
+  private kindPanelEl: HTMLElement | null = null; // 並べた列
+  private kindToggleEl: HTMLButtonElement | null = null;
+
+  /** 設定から戻す（V244 の { open, x, y } も読む＝開いていたら並べる） */
+  restoreKindPanel(v: unknown) {
+    const r = readKindPanelSetting(v);
+    this.kindForm = r.form;
+    this.kindLast = r.last;
+    this.kindWin = r.win;
+    this.kindPanelOpen = r.form !== null;
+  }
+
+  /** 見出しの右端の「一覧で開く」。見出しの字を書き直すたびに付け直す（押した物のフォーカスは残す） */
+  private placeKindToggle(head: HTMLElement) {
+    let b = this.kindToggleEl;
+    if (!b) {
+      b = document.createElement("button");
+      b.type = "button";
+      b.className = "minibtn kindtoggle";
+      b.id = "ed-kind-toggle";
+      b.replaceChildren(icon("display"));
+      b.addEventListener("click", (e) => {
+        e.stopPropagation(); // 見出しの開閉（▾）は動かさない
+        this.setKindPanelOpen(!this.kindPanelOpen);
+      });
+      this.kindToggleEl = b;
+    }
+    b.title = t("ed.kindPanel.toggle.title");
+    b.setAttribute("aria-label", t("ed.kindPanel.toggle.title"));
+    b.setAttribute("aria-pressed", String(this.kindPanelOpen));
+    b.classList.toggle("on", this.kindPanelOpen);
+    head.appendChild(b);
+  }
+
+  /** 開く（最後に使った形で）・閉じる */
+  private setKindPanelOpen(open: boolean) {
+    if (open) this.openKind(this.kindLast);
+    else this.closeKind();
+  }
+
+  /** 並べた列の今の幅（.ed-main の列 5）。並べていない・右の列を畳んだ（キャンバス集中も）ときは 0 */
+  private dockTrackPx(): number {
+    return this.kindForm === "dock" && !this.isCollapsed("side") ? KIND_DOCK_TRACK : 0;
+  }
+
+  /** 並べた形で絵の場所の幅が KIND_DOCK_MIN_STAGE 以上あるか（並べていなければ、並べたときの見込み）。測れないときは入るとみなす */
+  private dockFits(): boolean {
+    const st = document.getElementById("ed-stage");
+    if (!st) return true;
+    const w = st.getBoundingClientRect().width;
+    return w <= 0 || w + this.dockTrackPx() - KIND_DOCK_TRACK >= KIND_DOCK_MIN_STAGE;
+  }
+
+  /** 並べた形で絵の場所が足りなくなったら（描く画面を開いたとき・窓を縮めたとき）、別ウィンドウにする（§9-1 の 3 と同じ決まり・お知らせを出す）。
+   *  窓を広げ直しても並べる形へは戻さない（行ったり来たりしない）＝戻すのは利用者の［戻す］ */
+  private ensureDockFits() {
+    if (this.kindForm !== "dock" || this.isCollapsed("side") || this.dockFits()) return;
+    this.removeKindPanel();
+    this.kindForm = null;
+    this.kindPanelOpen = false;
+    this.applyLayout();
+    this.kindWinNarrow = true; // お知らせは別ウィンドウが開けてから（syncKindWindow）
+    this.openKind("window");
+  }
+
+  private openKind(form: KindForm) {
+    let narrow = false;
+    if (form === "dock" && this.kindForm !== "dock" && !this.dockFits()) {
+      form = "window"; // §9-1 の 3: 絵の場所が狭すぎるときは並べずに別ウィンドウで
+      // もう別ウィンドウ（［戻す］を押した）なら、並べない理由をすぐ出す。これから作るなら、開けてから出す（syncKindWindow）
+      if (this.kindForm === "window") this.cb.toast(t("ed.kindPanel.tooNarrow.msg"));
+      else narrow = true;
+    }
+    if (this.kindForm === form) return;
+    const focusBack = this.kindFocusInside();
+    if (this.kindForm === "window") this.closeKindWindow();
+    if (this.kindForm === "dock") this.removeKindPanel();
+    this.kindForm = form;
+    this.kindLast = form;
+    this.kindPanelOpen = true;
+    if (narrow) this.kindWinNarrow = true;
+    this.applyLayout(); // 並べる列の幅（絵の場所は .ed-main の ResizeObserver が合わせ直す）
+    this.rebuildTexPicker(); // 右の列の 1 行・並べた列の中身・別ウィンドウ
+    if (focusBack) this.kindToggleEl?.focus({ preventScroll: true });
+    this.saveKindPanel();
+  }
+
+  private closeKind() {
+    if (!this.kindForm) return;
+    const focusBack = this.kindFocusInside();
+    if (this.kindForm === "window") this.closeKindWindow();
+    this.removeKindPanel();
+    this.kindForm = null;
+    this.kindPanelOpen = false;
+    this.applyLayout();
+    this.rebuildTexPicker();
+    if (focusBack) this.kindToggleEl?.focus({ preventScroll: true });
+    this.saveKindPanel();
+  }
+
+  private kindFocusInside(): boolean {
+    const a = document.activeElement;
+    return !!a && (a === this.kindToggleEl || !!this.kindPanelEl?.contains(a));
+  }
+
+  private saveKindPanel() {
+    this.cb.onKindPanelChange?.({ mode: this.kindForm ?? "closed", last: this.kindLast, ...(this.kindWin ? { win: this.kindWin } : {}) });
+  }
+
+  /** 並べた列の中身を今の道具に合わせて組み直す（無ければ作って .ed-main の列 5 に入れる） */
+  private renderKindPanel(mode: "brush" | "fill" | "eraser" | "pen" | "none") {
+    const p = this.kindPanelEl ?? this.createKindPanel();
+    const title = mode === "none" ? t("ed.kindPanel.none.label") : this.kindHeadText(mode);
+    p.setAttribute("aria-label", title);
+    (p.querySelector(".kp-title") as HTMLElement).textContent = title;
+    const list = p.querySelector(".kp-list") as HTMLElement;
+    if (mode === "none") {
+      list.classList.remove("tonegrid");
+      list.innerHTML = "";
+      const m = document.createElement("p");
+      m.className = "kp-none";
+      m.textContent = t("ed.kindPanel.none.msg");
+      list.appendChild(m);
+    } else this.buildKindList(list, mode, TONE_CHIP_PANEL_CSS);
+    this.updateKindName(null);
+  }
+
+  private createKindPanel(): HTMLElement {
+    const p = document.createElement("div");
+    p.className = "kindpanel kp-dock";
+    p.id = "ed-kindpanel";
+    p.setAttribute("role", "region");
+    const bar = document.createElement("div");
+    bar.className = "kp-bar";
+    const title = document.createElement("b");
+    title.className = "kp-title";
+    // ［切り離す］は名前のボタン（何が起きるかを字で）・［×］はアイコン（説明は title と aria-label）
+    const detach = document.createElement("button");
+    detach.type = "button";
+    detach.className = "minibtn kp-detach";
+    detach.textContent = t("ed.kindPanel.detach.btn");
+    detach.title = t("ed.kindPanel.detach.title");
+    detach.addEventListener("click", () => this.openKind("window"));
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "minibtn kp-close";
+    close.title = t("common.close.btn");
+    close.setAttribute("aria-label", t("common.close.btn"));
+    close.replaceChildren(icon("close"));
+    close.addEventListener("click", () => this.closeKind());
+    bar.append(title, detach, close);
+    const body = document.createElement("div");
+    body.className = "kp-body";
+    const list = document.createElement("div");
+    list.className = "tex kp-list";
+    body.appendChild(list);
+    const name = document.createElement("div");
+    name.className = "kp-name";
+    p.append(bar, body, name);
+    // 押してもフォーカスを奪わない＝Enter・Space などのキーの割り当てが、列を触ったあともそのまま効く（Tab では今までどおり移れる）
+    p.addEventListener("mousedown", (e) => {
+      if ((e.target as Element).closest("button")) e.preventDefault();
+    });
+    // 下の行: 乗せている物の名前・乗せていなければ選んでいる物の名前
+    const nameOf = (x: EventTarget | null) => {
+      const b = x instanceof Element ? (x.closest(".kp-list button") as HTMLElement | null) : null;
+      return b ? b.getAttribute("aria-label") || b.title : null;
+    };
+    p.addEventListener("pointerover", (e) => this.updateKindName(nameOf(e.target)));
+    p.addEventListener("pointerleave", () => this.updateKindName(null));
+    p.addEventListener("focusin", (e) => this.updateKindName(nameOf(e.target)));
+    Editor.bindPenScroll(body);
+    // 絵と右の列の間（.ed-main の列 5）。右の列の手前に入れる＝Tab の順も見た目の順
+    const main = document.querySelector(".ed-main") as HTMLElement;
+    main.insertBefore(p, document.getElementById("ed-side"));
+    this.kindPanelEl = p;
+    return p;
+  }
+  private removeKindPanel() {
+    this.kindPanelEl?.remove();
+    this.kindPanelEl = null;
+  }
+
+  private updateKindName(hover: string | null) {
+    const el = this.kindPanelEl?.querySelector(".kp-name") as HTMLElement | null;
+    if (!el) return;
+    const mode = this.kindMode();
+    el.textContent = hover ?? (mode === "none" ? "" : this.currentKindName(mode));
+  }
+
+  // ---------- 別ウィンドウ（§9-1 の 4〜7）。窓を作る・閉じる・字を送るのは main.ts の口（cb.kindWindow）＝Rust と Tauri のイベント ----------
+
+  /** 別ウィンドウへ今の写しを送る（無ければ作る）。作るのは 1 回ずつ（作っている途中は待つ） */
+  private syncKindWindow() {
+    const kw = this.cb.kindWindow;
+    if (!kw || !this.mounted) return;
+    if (this.kindWinLive) {
+      const snap = this.kindSnapshot();
+      kw.title(snap.title);
+      kw.send(snap);
+      this.flushKindWinNote();
+      return;
+    }
+    if (this.kindWinOpening) return;
+    this.kindWinOpening = true;
+    const snap = this.kindSnapshot();
+    void Promise.resolve(kw.open(snap.title, this.kindWin)).then((ok) => {
+      this.kindWinOpening = false;
+      if (this.kindForm !== "window" || !this.mounted) {
+        // 作っている間に閉じた・並べた・描く画面を閉じた
+        this.kindWinNarrow = false;
+        if (ok) {
+          this.kindWinSelfClose = true;
+          kw.close();
+        }
+        return;
+      }
+      if (!ok) {
+        // 作れなかった: 並べられるなら並べる形に戻す（別ウィンドウの形のまま何も出ない、にしない）。並べる場所も無い（窓が狭い）ときは閉じる。
+        //  ★並べる場所が無いのに openKind("dock") を呼ぶと、狭いので別ウィンドウへ回されて、また作れず…を繰り返す
+        //  （作れないと答えがすぐ返る形では頁が固まり、お知らせが積もる＝V244b の確かめで見つけた）
+        this.kindWinNarrow = false;
+        this.kindForm = null;
+        this.kindPanelOpen = false;
+        if (this.dockFits()) {
+          this.cb.toast(t("ed.kindPanel.windowFailed.msg"));
+          this.openKind("dock");
+        } else {
+          this.cb.toast(t("ed.kindPanel.windowFailedNarrow.msg"));
+          this.applyLayout();
+          this.rebuildTexPicker();
+          this.saveKindPanel();
+        }
+        return;
+      }
+      this.kindWinLive = true;
+      kw.send(this.kindSnapshot());
+      this.flushKindWinNote();
+    });
+  }
+
+  /** 狭いので別ウィンドウにしたお知らせ（別ウィンドウが開けてから 1 回だけ） */
+  private flushKindWinNote() {
+    if (!this.kindWinNarrow) return;
+    this.kindWinNarrow = false;
+    this.cb.toast(t("ed.kindPanel.tooNarrow.msg"));
+  }
+
+  /** こちらから閉じる（閉じた知らせで形を「閉じる」にしない） */
+  private closeKindWindow() {
+    if (this.kindWinLive || this.kindWinOpening) this.kindWinSelfClose = true;
+    this.kindWinLive = false;
+    this.kindWinNarrow = false;
+    this.cb.kindWindow?.close();
+  }
+
+  /** 別ウィンドウに送る写し（字は今の言語で引く・別ウィンドウは辞書を持たない） */
+  kindSnapshot(mode: "brush" | "fill" | "eraser" | "pen" | "none" = this.kindMode()): KindSnap {
+    const toneMode = mode === "brush" || mode === "fill" || mode === "eraser";
+    const curId = mode === "brush" ? this.brushToneId : mode === "fill" ? this.fillToneId : mode === "eraser" ? this.eraserToneId : this.penToneId;
+    const hasCustoms = mode !== "none" && this.customTones.length > 0;
+    return {
+      v: 1,
+      title: mode === "none" ? t("ed.kindPanel.none.label") : this.kindHeadText(mode),
+      theme: document.documentElement.dataset.theme === "dark" ? "dark" : "light",
+      lang: getLang(),
+      mode,
+      texts: {
+        dock: t("ed.kindPanel.dock.btn"),
+        dockTitle: t("ed.kindPanel.dock.title"),
+        close: t("common.close.btn"),
+        noneMsg: t("ed.kindPanel.none.msg"),
+        dither: t("ed.tone.ditherShift.label"),
+        ditherTitle: t("ed.tone.ditherShift.title"),
+        eraserHint: t("ed.tone.head.eraser.hint"),
+        customHead: t("ed.tone.custom.head.label"),
+        customEmpty: t("ed.tone.custom.empty.hint", { btn: t("ed.sel.registerTone.btn") }),
+        customColor: t("ed.tone.custom.colorMode.label"),
+      },
+      selectedName: mode === "none" ? "" : this.currentKindName(mode),
+      ...(toneMode ? { tones: R.TONE_TILES.map((tone) => ({ id: tone.id, name: t(tone.nameKey), on: tone.id === curId, bits: toneBits(tone) })) } : {}),
+      ...(mode === "pen" ? { pens: TEXTURES.map((tx) => ({ key: tx.key, name: t(tx.labelKey), on: tx.key === this.texture && !this.penToneId })) } : {}),
+      // 「コマでずらす」: トーンの一覧の先頭・ペンはマイ柄があるときだけ（右の列と同じ）
+      dither: toneMode || hasCustoms ? this.ditherFrameShift : null,
+      customs:
+        mode === "none"
+          ? []
+          : this.customTones.map((ct, n) => ({
+              id: ct.id,
+              key: CT.customToneKey(ct.id),
+              title: t("ed.tone.custom.chip.title", { n: n + 1 }),
+              w: ct.w,
+              h: ct.h,
+              colors: ct.colors.slice(),
+              on: CT.customToneKey(ct.id) === curId,
+            })),
+      customColor: hasCustoms && mode !== "eraser" ? this.customToneColor : null,
+      icons: { close: iconHtml("close"), dither: iconHtml("transform"), palette: iconHtml("palette") },
+    };
+  }
+
+  /** 別ウィンドウからの知らせ（main.ts の口が受けて渡す）。選ぶ手続きは右の列と同じ物を呼ぶ */
+  onKindAct(raw: unknown) {
+    const a = sanitizeKindAct(raw);
+    if (!a || !this.mounted) return;
+    if (a.a === "ready") {
+      if (this.kindForm === "window" && this.kindWinLive) this.cb.kindWindow?.send(this.kindSnapshot());
+      return;
+    }
+    if (a.a === "key") {
+      this.forwardKindKey(a);
+      return;
+    }
+    if (this.kindForm !== "window") return; // 別ウィンドウの形でないときに届いた古い知らせは捨てる
+    const mode = this.kindMode();
+    const toneMode = mode === "brush" || mode === "fill" || mode === "eraser" ? mode : null;
+    switch (a.a) {
+      case "tone":
+        if (toneMode && R.toneById(a.id)) this.setToneIdFor(toneMode, a.id);
+        break;
+      case "pen":
+        if (mode === "pen") {
+          const tx = TEXTURES.find((x) => x.key === a.key);
+          if (tx) this.pickPenTexture(tx.key);
+        }
+        break;
+      case "custom":
+        if (mode !== "none" && this.customTones.some((ct) => CT.customToneKey(ct.id) === a.key)) {
+          if (mode === "pen") this.penToneId = a.key;
+          else this.setToneIdFor(toneMode!, a.key);
+        }
+        break;
+      case "dither":
+        this.toggleDitherFrameShift();
+        break;
+      case "customColor":
+        this.toggleCustomToneColor();
+        break;
+      case "customDelete":
+        if (this.customTones.some((ct) => ct.id === a.id)) void this.deleteCustomTone(a.id);
+        break;
+      case "dock":
+        this.openKind("dock");
+        this.cb.kindWindow?.focusMain();
+        return;
+      case "close":
+        this.closeKind();
+        this.cb.kindWindow?.focusMain();
+        return;
+    }
+    this.rebuildTexPicker(); // 右の列の 1 行と別ウィンドウの中身を今の値に
+    this.cb.kindWindow?.focusMain(); // §9-1 の 6: 選んだあとはメモアニマの窓へ（すぐ次のキーがメモアニマに効く）
+  }
+
+  /** §9-1 の 6: 別ウィンドウにフォーカスがある間に押されたキーを、メモアニマの窓のキーの手続きへ渡す */
+  private forwardKindKey(a: Extract<KindAct, { a: "key" }>) {
+    const ev = new KeyboardEvent(a.type, {
+      key: a.key,
+      code: a.code,
+      ctrlKey: a.ctrlKey,
+      shiftKey: a.shiftKey,
+      altKey: a.altKey,
+      metaKey: a.metaKey,
+      repeat: a.repeat,
+      bubbles: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(ev);
+    if (a.type === "keydown") this.cb.kindWindow?.focusMain();
+  }
+
+  /** Rust の知らせ: 別ウィンドウを動かした・大きさを変えた（止まってから 400ms で設定へ） */
+  onKindGeom(raw: unknown) {
+    const g = sanitizeKindWin(raw);
+    if (!g) return;
+    this.kindWin = g;
+    if (this.kindGeomTimer != null) window.clearTimeout(this.kindGeomTimer);
+    this.kindGeomTimer = window.setTimeout(() => {
+      this.kindGeomTimer = null;
+      this.saveKindPanel();
+    }, 400);
+  }
+
+  /** Rust の知らせ: 別ウィンドウが閉じた。こちらから閉じたのでなければ（OS の［×］など）、形を「閉じる」にする */
+  onKindWindowClosed() {
+    this.kindWinLive = false;
+    if (this.kindWinSelfClose) {
+      this.kindWinSelfClose = false;
+      return;
+    }
+    if (this.kindForm === "window") {
+      this.kindForm = null;
+      this.kindPanelOpen = false;
+      if (this.mounted) this.rebuildTexPicker();
+      this.saveKindPanel();
+    }
+  }
+
+  /** 配色・言語が変わったとき（main.ts が呼ぶ）: 別ウィンドウへ送り直す */
+  kindResend() {
+    if (this.kindForm === "window" && this.kindWinLive && this.mounted) this.cb.kindWindow?.send(this.kindSnapshot());
   }
 
   /** M16 (D-1): 「🔀 コマでずらす」トグル行（1行ぶち抜き）。トーン欄の先頭と、M17 でペンの「マイ柄」節にも出す
@@ -1474,7 +2022,7 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
 
   // ================= M17: マイ柄（カスタムトーン） =================
   /** トーン一覧／ペンの種類の末尾に「マイ柄」節を足す。登録が無ければ何も出さない。
-   *  チップ: 32×32 バッキングに柄をタイル敷き（透明は市松）→ CSS ×2 pixelated（既存トーンチップと同じ倍率）。
+   *  チップ: 64px の四角に柄をタイル敷き（透明は市松）・1 ドットの大きさは既存トーンの見本と同じ（★V244: paintDotPreview）。
    *  クリック＝選択／右クリック＝確認つき削除。かすり消し以外には「🎨 登録した色で塗る」トグルも出す */
   private appendCustomToneSection(
     tex: HTMLElement,
@@ -1521,38 +2069,30 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
       });
       tex.appendChild(row);
     }
+    // ★V244: 見本は 64px のまま（V159）。小さな四角の格子に入らないので、マイ柄だけの並びに入れる
+    const list = document.createElement("div");
+    list.className = "tone-customs";
+    tex.appendChild(list);
     this.customTones.forEach((ct, n) => {
       const key = CT.customToneKey(ct.id);
       const d = document.createElement("button");
       d.className = "tone-btn custom" + (key === getId() ? " on" : "");
       d.title = t("ed.tone.custom.chip.title", { n: n + 1 });
       const cv = document.createElement("canvas");
-      cv.width = CUSTOM_CHIP_PX;
-      cv.height = CUSTOM_CHIP_PX;
-      const ctx = cv.getContext("2d")!;
-      // 市松（透明の見え方）→ 柄をタイル敷き（w,h 周期でそのまま繰り返す＝塗ったときの見え方）
-      for (let y = 0; y < CUSTOM_CHIP_PX; y++)
-        for (let x = 0; x < CUSTOM_CHIP_PX; x++) {
-          ctx.fillStyle = (((x / CUSTOM_CHIP_CHECKER) | 0) + ((y / CUSTOM_CHIP_CHECKER) | 0)) & 1 ? "#ddd" : "#fff";
-          ctx.fillRect(x, y, 1, 1);
-          const c = ct.colors[(y % ct.h) * ct.w + (x % ct.w)];
-          if (c) {
-            ctx.fillStyle = c;
-            ctx.fillRect(x, y, 1, 1);
-          }
-        }
+      this.addTonePreview(() => this.paintCustomTone(cv, CUSTOM_CHIP_CSS, ct));
       d.appendChild(cv);
       d.addEventListener("click", () => {
         setId(key);
         tex.querySelectorAll(".tone-btn, .tx").forEach((e) => e.classList.remove("on"));
         d.classList.add("on");
+        this.kindPicked();
       });
       d.addEventListener("contextmenu", (e) => {
         e.preventDefault();
         e.stopPropagation();
         void this.deleteCustomTone(ct.id);
       });
-      tex.appendChild(d);
+      list.appendChild(d);
     });
   }
 
@@ -1561,7 +2101,7 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
   private applyToneFold() {
     const head = document.querySelector("#ed-texhead") as HTMLElement | null;
     const tex = document.querySelector("#ed-tex") as HTMLElement | null;
-    if (tex) tex.classList.toggle("collapsed", !this.toneOpen);
+    if (tex) tex.classList.toggle("collapsed", !this.toneOpen && !this.kindPanelOpen);
     if (head) {
       let mark = head.querySelector(".foldmark") as HTMLElement | null;
       if (!mark) {
@@ -1570,6 +2110,7 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
         head.appendChild(mark);
       }
       mark.replaceChildren(icon(this.toneOpen ? "chev-down" : "chev-right")); // V171: ▾/▸ → chevron
+      mark.hidden = this.kindPanelOpen; // ★V244: 一覧を並べた列か別ウィンドウで開いている間は、右の列に畳む一覧が無い
     }
   }
 
@@ -1632,48 +2173,7 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
     //  **中身のロジックと id は1つも変えていない**——動かすのは入れ物と並びだけ。
     host.innerHTML = `
       <div class="side-sec side-top" id="ed-side-top">
-      <div class="side-sechead">
-        <!-- V158（独立レビューの指摘③）: ここは**上段の中身の名前**。ed.panel.foldTools.title
-             （＝「道具列を畳む」・左の道具列を畳むボタンの説明）を借りていたので、
-             畳んだあとに「道具列を畳む」だけが残って別の操作に見えていた -->
-        <span>${t("ed.side.tools.label")}</span>
-        <button class="minibtn sfold" id="ed-sfold-top" type="button">${iconHtml("chev-up")}</button>
-      </div>
-      <div class="side-secbody" id="ed-side-topbody">
-      <div id="ed-toolopts"></div>
-      <!-- ★V164 (U-2): オニオンを**上段の先頭付近**へ移した（道具オプションの直後）。
-           前は「線の太さ」の下＝上段の中ほどにあり、**上段は中でスクロールする**ので
-           狭い画面では初期表示で見えず、「機能があるのに30分探して見つからない」の主因だった
-           （意見シート#2/#3）。どの道具でも使う表示設定で、太さ・種類・色より切り替えが多い。
-           行は2本: 段数（切/1/2/3・従来のまま）と U-1 の向き（前のコマ/両方/次のコマ） -->
-      <h3>${t("ed.onion.head.label")}</h3>
-      <div class="oni" id="ed-onion"></div>
-      <div class="oni" id="ed-oniondir"></div>
-      <h3>${t("ed.pen.size.label")}</h3><div class="sizes" id="ed-sizes"></div>
-      <h3 id="ed-texhead" class="foldhead">${t("ed.pen.kind.label")}</h3><div class="tex" id="ed-tex"></div>
-      <!-- ★V215 (A-124): 色まわり（見出し・帯・フルカラー・よく使う色）は下の「色の段」へ移した。紙の色はここに残す（D-1） -->
-      <div class="row"><span class="tog">${t("ed.color.paper.label")}</span><div id="ed-paperpal" class="pal" style="flex:1"></div></div>
-      <!-- V164 (U-2): V158 の記述ミスを訂正。**ここはまだ上段（道具）の中**——
-           下段（レイヤー）が始まるのは #ed-side-bot から。線の太さ〜作品の大きさも
-           全部この #ed-side-topbody の中にある -->
-      <h3>${t("ed.linew.head.label")}</h3>
-      <div class="selacts" id="ed-linew">
-        <button class="minibtn" id="ed-lw-thicken">${iconLabelHtml("line-thicken", t("ed.linew.thicken.btn"))}</button>
-        <button class="minibtn" id="ed-lw-thin">${iconLabelHtml("line-thin", t("ed.linew.thin.btn"))}</button>
-      </div>
-      <h3>${t("ed.feel.head.label")}</h3>
-      <div class="row"><span class="tog">${t("ed.feel.stabilizer.label")}</span><div class="sw2 on" id="ed-tog-stab"></div></div>
-      <div class="row"><span class="tog">${t("ed.feel.pressure.label")}</span><div class="sw2 on" id="ed-tog-press"></div></div>
-      <div class="row"><span class="tog">${t("ed.feel.grid.label")}</span><div class="sw2 on" id="ed-tog-grid"></div></div>
-      <!-- V154 (W-2): 作品の大きさ。**実体を数える**（掛け算ではない）・履歴は別行 -->
-      <h3 id="ed-szhead">${t("ed.size.head.label")}</h3>
-      <div class="szmeter" id="ed-szmeter"></div>
-      <!-- ★V197 (A-101): 上段のスクロールの下端のぼかし（飾り・クリックは素通し）。
-           下端で切れて真ん中が隠れた色見本が、すぐ下の仕切りの下に潜っているように見えていた
-           （重なりではない＝V197 報告 §1 の数字）。かならず**中身の最後**に置く（sticky で下端に貼り付き、
-           一番下までスクロールすると最後の要素の下の空き地に収まる） -->
-      <div class="side-fade" aria-hidden="true"></div>
-      </div>
+      <!-- ★V243 (A-141・REQ_pc_next §2 案1): 色の段を右の列の一番上へ（中身・id・イベントは V215 のまま。下の注は V215 のときの置き場の話） -->
       <!-- ★V215 (A-124・REQ_color_section §2-1): 色の段。上段（#ed-side-top）の中・道具のスクロール（#ed-side-topbody）の外・
            その下（仕切りのすぐ上）＝**いつも見える**。中身は前の色まわりそのまま（id・イベント・処理は 1 つも変えていない）。
            帯とよく使う色は見える段数に上限があり（fitColorRows）、超えたら**その中だけ**で行ごとにスクロールする。
@@ -1690,7 +2190,7 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
       <div class="pal pal-rows" id="ed-pal"></div>
       <div class="row" style="margin-top:2px">
         <span class="tog">${t("ed.color.fullcolor.label")}</span><div class="sw2" id="ed-fullcolor"></div>
-        <input type="color" id="ed-colorpick" value="#141414" style="width:40px;height:28px;border:3px solid var(--ink);border-radius:8px;padding:0;background:#fff" hidden />
+        <input type="color" id="ed-colorpick" value="#141414" style="width:40px;height:28px;border:2px solid var(--ink);border-radius:8px;padding:0;background:#fff" hidden />
       </div>
       <!-- ★V164 (U-3): よく使う色の棚。上の「色」帯（＝作品の colorTable 全色）とは**別物**で、
            こちらは**自分で登録した色だけ**・**設定に保存**（作品をまたいで残る道具箱）。
@@ -1704,6 +2204,66 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
       </div>
       <div class="pal pal-rows" id="ed-favpal"></div>
       </div>
+      </div>
+      <div class="side-sechead">
+        <!-- V158（独立レビューの指摘③）: ここは**上段の中身の名前**。ed.panel.foldTools.title
+             （＝「道具列を畳む」・左の道具列を畳むボタンの説明）を借りていたので、
+             畳んだあとに「道具列を畳む」だけが残って別の操作に見えていた -->
+        <span>${t("ed.side.tools.label")}</span>
+        <button class="minibtn sfold" id="ed-sfold-top" type="button">${iconHtml("chev-up")}</button>
+      </div>
+      <div class="side-secbody" id="ed-side-topbody">
+      <div id="ed-toolopts"></div>
+      <!-- ★V164 (U-2): オニオンを**上段の先頭付近**へ移した（道具オプションの直後）。
+           前は「線の太さ」の下＝上段の中ほどにあり、**上段は中でスクロールする**ので
+           狭い画面では初期表示で見えず、「機能があるのに30分探して見つからない」の主因だった
+           （意見シート#2/#3）。どの道具でも使う表示設定で、太さ・種類・色より切り替えが多い。
+           行は2本: 段数（切/1/2/3・従来のまま）と U-1 の向き（前のコマ/両方/次のコマ） -->
+      <!-- ★V243: 透かす（段数と向き）はスクロールの外の帯（#ed-side-band）へ移した＝いつも見える（V164 の「探しても見つからない」を戻さない） -->
+      <h3>${t("ed.pen.size.label")}</h3><div class="sizes" id="ed-sizes"></div>
+      <h3 id="ed-texhead" class="foldhead">${t("ed.pen.kind.label")}</h3><div class="tex" id="ed-tex"></div>
+      <!-- ★V215 (A-124): 色まわり（見出し・帯・フルカラー・よく使う色）は下の「色の段」へ移した。紙の色はここに残す（D-1） -->
+      <div class="row"><span class="tog">${t("ed.color.paper.label")}</span><div id="ed-paperpal" class="pal" style="flex:1"></div></div>
+      <!-- V251a (A-281): いまのコマの紙の色をまとめて。「選んだ n コマに」はタイムラインで 2 コマ以上を選んでいるときだけ -->
+      <div class="selacts paper-bulk" id="ed-paper-bulk">
+        <button class="minibtn" id="ed-paper-range" hidden></button>
+        <button class="minibtn" id="ed-paper-all">${t("ed.color.paper.toAll.btn")}</button>
+      </div>
+      <!-- V164 (U-2): V158 の記述ミスを訂正。**ここはまだ上段（道具）の中**——
+           下段（レイヤー）が始まるのは #ed-side-bot から。線の太さ〜作品の大きさも
+           全部この #ed-side-topbody の中にある -->
+      <h3>${t("ed.linew.head.label")}</h3>
+      <div class="selacts" id="ed-linew">
+        <button class="minibtn" id="ed-lw-thicken">${iconLabelHtml("line-thicken", t("ed.linew.thicken.btn"))}</button>
+        <button class="minibtn" id="ed-lw-thin">${iconLabelHtml("line-thin", t("ed.linew.thin.btn"))}</button>
+      </div>
+      <!-- ★V243 (A-139): 描き味（手ブレ補正・筆圧・ピクセル格子）もスクロールの外の帯のチップへ移した -->
+      <!-- V154 (W-2): 作品の大きさ。**実体を数える**（掛け算ではない）・履歴は別行 -->
+      <h3 id="ed-szhead">${t("ed.size.head.label")}</h3>
+      <div class="szmeter" id="ed-szmeter"></div>
+      <!-- ★V197 (A-101): 上段のスクロールの下端のぼかし（飾り・クリックは素通し）。
+           下端で切れて真ん中が隠れた色見本が、すぐ下の仕切りの下に潜っているように見えていた
+           （重なりではない＝V197 報告 §1 の数字）。かならず**中身の最後**に置く（sticky で下端に貼り付き、
+           一番下までスクロールすると最後の要素の下の空き地に収まる） -->
+      <div class="side-fade" aria-hidden="true"></div>
+      </div>
+      <!-- ★V243 (A-139・A-141・REQ_pc_next §2 案1・詰めた帯): 表示と描き味の帯。道具のスクロールの外・仕切りのすぐ上＝いつも見える。
+           1 行目: 透かすの段数（切・1・2・3）と向き（前・両・次＝字は短く、説明と読み上げの名前は今の「前のコマ・両方・次のコマ」）。
+           右の列の中身が 230px 未満のときは「透かす」の字を隠す（CSS の @container）。
+           2 行目: 手ブレ・筆圧・格子のチップ（今のスイッチと同じ値を切り替える本物のボタン・押している状態は aria-pressed）。
+           V244 で方眼のチップを 4 つ目に足す（4 つ並んでも幅 220 で入る形＝チップは同じ幅で並ぶ） -->
+      <div class="side-band" id="ed-side-band">
+        <div class="band-r1" id="ed-band-onion">
+          <span class="tog" id="ed-onion-lab">${t("ed.onion.short.label")}</span>
+          <div class="oni" id="ed-onion"></div>
+          <span class="band-sep" aria-hidden="true"></span>
+          <div class="oni oni-dir" id="ed-oniondir"></div>
+        </div>
+        <div class="band-r2" id="ed-band-feel">
+          <button type="button" class="feelchip" id="ed-tog-stab">${t("ed.feel.stabilizerChip.btn")}</button>
+          <button type="button" class="feelchip" id="ed-tog-press">${t("ed.feel.pressureChip.btn")}</button>
+          <button type="button" class="feelchip" id="ed-tog-grid">${t("ed.feel.gridChip.btn")}</button>
+        </div>
       </div>
       </div>
       <div class="ed-vsplit" id="ed-side-vsplit"></div>
@@ -1723,6 +2283,7 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
       <!-- M11-15: レイヤーのコピー＆ペースト（コマ1枚ぶん・レイヤー専用の控え） -->
       <div class="selacts" id="ed-layerclip">
         <button class="minibtn" id="ed-lc-copy">${iconLabelHtml("copy-to-layer", t("ed.layerclip.copy.btn"))}</button>
+        <button class="minibtn" id="ed-lc-cut">${iconLabelHtml("cut-to-layer", t("ed.layerclip.cut.btn"))}</button>
         <button class="minibtn" id="ed-lc-paste">${iconLabelHtml("clipboard", t("ed.layerclip.paste.btn"))}</button>
         <button class="minibtn" id="ed-lc-paste-over">${iconLabelHtml("clipboard", t("ed.layerclip.pasteOver.btn"))}</button>
         <button class="minibtn" id="ed-lc-paste-new">${iconLabelHtml("clipboard", t("ed.layerclip.pasteNew.btn"))}</button>
@@ -1746,14 +2307,22 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
     if (typeof ResizeObserver !== "undefined") {
       this.colorRowsObs = new ResizeObserver(() => this.fitColorRows());
       this.colorRowsObs.observe($("#ed-side-top"));
+      this.colorRowsObs.observe($("#ed-side")); // ★V244 (A-216): 低い窓で上段の高さを決めている間も、窓が変わったら数え直す
     }
     for (const id of ["ed-pal", "ed-favpal"]) {
       const el = document.getElementById(id);
       el?.addEventListener("scroll", () => this.markColorRowsMore(el), { passive: true });
     }
+    // ★V243 (A-140): 上段の道具のスクロールと下段のレイヤーは touch-action: none（CSS）＝WebView2 がペンの引きずりを
+    //  「中身を動かす」にも使って、つまみの動きと逆向きに重なるのを止めた。そのぶん、ペンと指の送りはここで持つ
+    for (const id of ["ed-side-topbody", "ed-side-botbody"]) {
+      const el = document.getElementById(id);
+      if (el) Editor.bindPenScroll(el);
+    }
     $("#ed-szhead").title = t("ed.size.head.title");
     // M14 (S-3): 「種類/トーン」ヘッダで一覧を開閉（閉じると現在の種類だけ1行表示）。状態は settings に記憶
     $("#ed-texhead").addEventListener("click", () => {
+      if (this.kindPanelOpen) return; // ★V244
       this.toneOpen = !this.toneOpen;
       this.applyToneFold();
       this.cb.onToneOpenChange?.(this.toneOpen);
@@ -1767,6 +2336,7 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
       { sel: "#ed-folder-add", titleKey: "ed.layer.folderAdd.title" },
       { sel: "#ed-layer-merge", titleKey: "ed.layer.mergeDown.title" },
       { sel: "#ed-lc-copy", titleKey: "ed.layerclip.copy.title" },
+      { sel: "#ed-lc-cut", titleKey: "ed.layerclip.cut.title" }, // V251a (A-281)
       { sel: "#ed-lc-paste", titleKey: "ed.layerclip.paste.title" },
       { sel: "#ed-lc-paste-over", titleKey: "ed.layerclip.pasteOver.title" },
       { sel: "#ed-lc-paste-new", titleKey: "ed.layerclip.pasteNew.title" },
@@ -1817,11 +2387,18 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
     $("#ed-layer-del").addEventListener("click", () => void this.deleteLayer());
     // M11-15: レイヤーのコピー＆ペースト
     $("#ed-lc-copy").addEventListener("click", () => void this.copyLayerFrame());
+    $("#ed-lc-cut").addEventListener("click", () => void this.cutLayerFrame()); // V251a (A-281)
     $("#ed-lc-paste").addEventListener("click", () => void this.pasteLayerFrame());
     $("#ed-lc-paste-over").addEventListener("click", () => void this.pasteLayerOverFrame());
     $("#ed-lc-paste-new").addEventListener("click", () => this.pasteLayerToNew());
     $("#ed-lc-paste-all").addEventListener("click", () => void this.pasteLayerAllFrames());
     this.updateLayerClipButtons();
+    // V251a (A-281): 紙の色をまとめて（押したときの範囲で）
+    $("#ed-paper-all").addEventListener("click", () => this.applyPaperToFrames(this.project.frames.map((_, i) => i)));
+    $("#ed-paper-range").addEventListener("click", () => {
+      const r = pasteRange(this.rangeSel, this.project.frames.length);
+      if (r) this.applyPaperToFrames(Array.from({ length: r.b - r.a + 1 }, (_, i) => r.a + i));
+    });
     // M11-19: 線を太らせる／細らせる（ランチャー・コマンドと同じ実体）
     $("#ed-lw-thicken").addEventListener("click", () => this.morphActiveLayer("thicken"));
     $("#ed-lw-thin").addEventListener("click", () => this.morphActiveLayer("thin"));
@@ -1830,10 +2407,12 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
     this.rebuildLayers();
     // オニオン（段数）
     const oni = $("#ed-onion");
-    [t("ed.onion.off.btn"), "1", "2", "3"].forEach((label, lv) => {
+    // ★V243: 帯の中は短い字（「切」の短い字＝pt-BR は 0）。読み上げの名前は今の字
+    [t("ed.onion.offShort.btn"), "1", "2", "3"].forEach((label, lv) => {
       const d = document.createElement("button");
       d.className = "lv" + (lv === this.onionLevel ? " on" : "");
       d.textContent = label;
+      if (lv === 0) d.setAttribute("aria-label", t("ed.onion.off.btn"));
       d.addEventListener("click", () => {
         oni.querySelectorAll(".lv").forEach((e) => e.classList.remove("on"));
         d.classList.add("on");
@@ -1846,13 +2425,15 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
     //  「前だけ／後だけ」は「前へ向かって」とも読めて逆の意味に取れる（レビューの観点）
     const dirs = $("#ed-oniondir");
     for (const it of [
-      { dir: "prev", labelKey: "ed.onion.dirPrev.btn", titleKey: "ed.onion.dirPrev.title" },
-      { dir: "both", labelKey: "ed.onion.dirBoth.btn", titleKey: "ed.onion.dirBoth.title" },
-      { dir: "next", labelKey: "ed.onion.dirNext.btn", titleKey: "ed.onion.dirNext.title" },
+      { dir: "prev", labelKey: "ed.onion.dirPrev.btn", shortKey: "ed.onion.dirPrevShort.btn", titleKey: "ed.onion.dirPrev.title" },
+      { dir: "both", labelKey: "ed.onion.dirBoth.btn", shortKey: "ed.onion.dirBothShort.btn", titleKey: "ed.onion.dirBoth.title" },
+      { dir: "next", labelKey: "ed.onion.dirNext.btn", shortKey: "ed.onion.dirNextShort.btn", titleKey: "ed.onion.dirNext.title" },
     ] as const) {
       const d = document.createElement("button");
       d.className = "lv" + (it.dir === this.onionDir ? " on" : "");
-      d.textContent = t(it.labelKey);
+      // ★V243: 帯の中は短い字（前・両・次）。読み上げの名前は今の字（前のコマ・両方・次のコマ）・説明は今のまま
+      d.textContent = t(it.shortKey);
+      d.setAttribute("aria-label", t(it.labelKey));
       d.title = t(it.titleKey); // R-2: 属性はプロパティ代入（訳文に " が入っても割れない）
       d.addEventListener("click", () => {
         dirs.querySelectorAll(".lv").forEach((e) => e.classList.remove("on"));
@@ -1860,6 +2441,13 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
         this.setOnionDir(it.dir); // ★V214: 中身はコア
       });
       dirs.appendChild(d);
+    }
+    // ★V243: 帯の「透かす」と描き味のチップの説明（見出しの字は帯に無いので説明に残す）
+    $("#ed-onion-lab").title = t("ed.onion.head.label");
+    $("#ed-band-feel").title = t("ed.feel.head.label");
+    for (const [id, key] of [["#ed-tog-stab", "ed.feel.stabilizer.label"], ["#ed-tog-press", "ed.feel.pressure.label"], ["#ed-tog-grid", "ed.feel.grid.label"]] as const) {
+      $(id).title = t(key);
+      $(id).setAttribute("aria-label", t(key));
     }
     // V164 (U-3): よく使う色の棚
     $("#ed-favhead").title = t("ed.color.fav.head.title");
@@ -1869,9 +2457,13 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
     const bindTog = (id: string, get: () => boolean, set: (v: boolean) => void) => {
       const el = $(id);
       el.classList.toggle("on", get());
+      el.setAttribute("aria-pressed", String(get())); // ★V243 (C-2): 押している状態を読み上げにも
       el.addEventListener("click", () => {
         set(!get());
         el.classList.toggle("on", get());
+        el.setAttribute("aria-pressed", String(get()));
+        // ★V243 (A-139): 描き味は設定に覚える（全体の 1 つ・作品をまたいで残る）
+        this.cb.onFeelChange?.({ stabilizer: this.stabilizer, pressure: this.pressureEnabled, pixelGrid: this.gridEnabled });
       });
     };
     bindTog("#ed-tog-stab", () => this.stabilizer, (v) => (this.stabilizer = v));
@@ -2988,6 +3580,10 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
     const pal = document.getElementById("ed-pal");
     const fav = document.getElementById("ed-favpal");
     if (!top || !col || !body || !pal || !fav) return;
+    this.resetLowSide(top); // ★V244 (A-216): 前に広げた分を戻してから数える
+    // ★V244b (A-224): レイヤーの段の下限を測り直してから上段の高さを読む（下限が変わると上段の高さも変わる）
+    const sideEl = document.getElementById("ed-side");
+    if (sideEl) this.measureLayersMin(sideEl);
     const topH = top.getBoundingClientRect().height;
     if (!(topH > 0) || !(col.clientWidth > 0)) return;
     const cs = getComputedStyle(top);
@@ -2995,16 +3591,19 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
     const gap = parseFloat(cs.getPropertyValue("--pal-gap")) || 5;
     const secGap = parseFloat(cs.rowGap) || 0;
     const ccs = getComputedStyle(col);
-    const cw = col.clientWidth - (parseFloat(ccs.paddingLeft) || 0) - (parseFloat(ccs.paddingRight) || 0);
+    // ★V243 (A-141): 帯とよく使う色は細いスクロールバーの溝（--pal-bar）をいつも空けている＝見本の幅はその分だけ狭い
+    const bar = parseFloat(cs.getPropertyValue("--pal-bar")) || 0;
+    const cw = col.clientWidth - (parseFloat(ccs.paddingLeft) || 0) - (parseFloat(ccs.paddingRight) || 0) - bar;
     const sw = (cw - (cols - 1) * gap) / cols;
     const rowsH = (k: number) => (k > 0 ? k * sw + (k - 1) * gap : 0);
     // 枠は上下 4px の余白と -4px の外側の余白で、置き場の高さには中身（行）のぶんだけ効く
     const boxH = (e: HTMLElement) => Math.max(0, e.getBoundingClientRect().height - 8);
-    const head = top.firstElementChild as HTMLElement | null;
-    const headH = head ? head.getBoundingClientRect().height : 0;
+    // ★V243: 上段の中は「色の段・道具の見出し・道具のスクロール・帯」。色の段と道具のスクロールのほか（見出し・帯）は高さが決まっている
+    const kids = Array.from(top.children) as HTMLElement[];
+    const fixedH = kids.filter((k) => k !== col && k !== body).reduce((a, k) => a + k.getBoundingClientRect().height, 0);
     const colOther = col.scrollHeight - boxH(pal) - boxH(fav);
     // 道具の段は、下端のぼかし（.side-fade・見本 1 つぶん）の上に 1 行ぶんが見えるだけ残す
-    const avail = topH - headH - 2 * secGap - colOther - Editor.TOOLS_MIN_PX - sw;
+    const avail = topH - fixedH - (kids.length - 1) * secGap - colOther - Editor.TOOLS_MIN_PX - sw;
     const needPal = Math.max(1, Math.ceil(pal.children.length / cols));
     const needFav = Math.ceil(fav.children.length / cols);
     let nPal = 1;
@@ -3014,11 +3613,144 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
     while (nFav < Math.min(Editor.COLOR_ROWS_MAX.fav, needFav) && fits(nPal, nFav + 1)) nFav++;
     pal.style.setProperty("--rows", String(nPal));
     fav.style.setProperty("--rows", String(Math.max(1, nFav)));
+    this.fitLowSide(top, body);
     this.markColorRowsMore(pal);
     this.markColorRowsMore(fav);
   }
 
-  /** 枠の上・下に続きがあるかの印（スクロールバーは出さないので、端の線で知らせる） */
+  /** ★V244 (A-216): 低い窓で道具の設定が見えなくなるとき、レイヤーの下限を 3 行から 2 行に下げて、足りない分だけ上段を広げる */
+  private static readonly LAYERS_MIN3_PX = 168;
+  private static readonly LAYERS_MIN2_PX = 105;
+  /** ★V244b (A-224): レイヤーの段の下限（3 行と 2 行）。決まった数（上の 2 つ）でなく、見出しと行の高さを測って決める（measureLayersMin）。
+   *  書体が替わって行が高くなっても 3 行・2 行が見える。上の 2 つより小さくはしない（Windows の書体の見た目は前のまま） */
+  private layersMin = { m3: Editor.LAYERS_MIN3_PX, m2: Editor.LAYERS_MIN2_PX };
+  /** 3 行＝段の上から 1 行目の上端まで（見出し＋間）＋行の間隔（行の高さ＋下の余白）× 3＋控えのボタンの 1 行（V158 の 168 と同じ組み立て）・
+   *  2 行＝段の上から 1 行目の上端まで＋行の間隔＋2 行目の高さ（2 行目の下の余白は数えない＝Windows の書体では 102 で、V244 の 105 のまま）。
+   *  低い窓では道具の設定の 34px と取り合うので、要るだけにする。測れないとき（畳んでいる・見えていない）は前の値のまま。
+   *  値は #ed-side の --side-bot-min・--side-bot-min2（styles.css の .side-bot の min-height） */
+  private measureLayersMin(side: HTMLElement) {
+    const bot = document.getElementById("ed-side-bot");
+    const body = document.getElementById("ed-side-botbody");
+    const row = document.querySelector("#ed-layers .lay") as HTMLElement | null;
+    const btn = document.querySelector("#ed-layerclip > button") as HTMLElement | null;
+    if (!bot || !body || !row) return;
+    const rr = row.getBoundingClientRect();
+    if (!(rr.height > 0)) return;
+    const top = rr.top - bot.getBoundingClientRect().top + body.scrollTop;
+    const pitch = rr.height + (parseFloat(getComputedStyle(row).marginBottom) || 0);
+    const clip = btn ? btn.getBoundingClientRect().height : 0;
+    const m3 = Math.max(Editor.LAYERS_MIN3_PX, Math.ceil(top + 3 * pitch + clip));
+    const m2 = Math.max(Editor.LAYERS_MIN2_PX, Math.ceil(top + pitch + rr.height));
+    this.layersMin = { m3, m2 };
+    side.style.setProperty("--side-bot-min", `${m3}px`);
+    side.style.setProperty("--side-bot-min2", `${m2}px`);
+  }
+  private resetLowSide(top: HTMLElement) {
+    top.style.flexBasis = "";
+    document.getElementById("ed-side")?.classList.remove("low2", "low2-nofade");
+  }
+  private fitLowSide(top: HTMLElement, body: HTMLElement) {
+    const side = document.getElementById("ed-side");
+    const bot = document.getElementById("ed-side-bot");
+    const split = document.getElementById("ed-side-vsplit");
+    const fade = body.querySelector(".side-fade") as HTMLElement | null;
+    if (!side || !bot || !split || this.sideFold.top || this.sideFold.bot || this.isCollapsed("side")) return;
+    const h = (e: HTMLElement) => e.getBoundingClientRect().height;
+    const fadeH = fade ? h(fade) : 0;
+    const seen = h(body) - fadeH;
+    if (seen >= Editor.TOOLS_MIN_PX) return; // 足りている＝今までどおり
+    const cs = () => getComputedStyle(side);
+    const room = () => {
+      const c = cs();
+      const used = (Array.from(side.children) as HTMLElement[]).filter((k) => k !== top && k !== bot && getComputedStyle(k).display !== "none");
+      const own = used.reduce((a, k) => a + h(k) + (parseFloat(getComputedStyle(k).marginTop) || 0) + (parseFloat(getComputedStyle(k).marginBottom) || 0), 0);
+      return side.clientHeight - (parseFloat(c.paddingTop) || 0) - (parseFloat(c.paddingBottom) || 0) - own - (used.length + 1) * (parseFloat(c.rowGap) || 0);
+    };
+    // 下段が下限（3 行）に届いているときだけ。下段に余りがあるのは、利用者が仕切りで上段を小さくしたとき＝その比率のまま
+    if (room() - h(top) >= this.layersMin.m3) return;
+    side.classList.add("low2");
+    const base = h(top) + Editor.TOOLS_MIN_PX; // 1 行ぶんが見える上段の高さ − いま見えている高さ
+    const max = room() - this.layersMin.m2;
+    let want = base - seen;
+    if (want > max) {
+      // 2 行に下げても足りないほど低い窓（900×540 ほど）: 下端のぼかしも外して、そのぶんを道具の設定に回す
+      side.classList.add("low2-nofade");
+      want = Math.max(h(top), max);
+    }
+    top.style.flexBasis = `${Math.round(want)}px`;
+  }
+
+  /** ★V243 (A-140): ペンと指（pointerType が pen・touch）で、スクロールする入れ物を送る。マウスは何もしない（今までどおり）。
+   *  - スクロールバーの上で押した: ブラウザ自身のつまみの引きずりが動いていれば何もしない（止めない）。動いていない（touch-action: none で
+   *    ペンや指の送りが止まった）のに引きずりの知らせが来るときだけ、つまみをペンに付いてこさせる（引いた量 × 中身とつまみの比）
+   *  - 中身の上で押した: 8px 動いてから中身を指と同じ向きに送る（今まで WebView2 がしていた送りと同じ向き）。送ったあとの click は捨てる。
+   *    自分で引きずりを持つ物（レイヤーの行・つまみ・入力欄）の上では送らない */
+  static bindPenScroll(el: HTMLElement) {
+    if (el.dataset.penScroll) return;
+    el.dataset.penScroll = "1";
+    const OWN = ".lay, .uisl, .ed-vsplit, .ed-split, input, select, textarea, [data-own-drag]";
+    el.addEventListener("pointerdown", (e) => {
+      if ((e.pointerType !== "pen" && e.pointerType !== "touch") || e.button !== 0) return;
+      const r = el.getBoundingClientRect();
+      const barLeft = r.left + el.clientLeft + el.clientWidth;
+      const onBar = e.clientX >= barLeft && el.scrollHeight > el.clientHeight;
+      const target = e.target instanceof Element ? e.target : null;
+      if (!onBar && target?.closest(OWN)) return;
+      const id = e.pointerId;
+      const y0 = e.clientY;
+      const top0 = el.scrollTop;
+      let panning = onBar;
+      // スクロールバーの上: 止めない（preventDefault・掴みをしない＝ブラウザ自身のつまみの引きずりを壊さない）。
+      // 自分で書いた値（mine）と違う値になっていたら、ブラウザが動かしている＝その接触では何もしない
+      let mine = top0;
+      let native = false;
+      const thumb = Math.max(18, (el.clientHeight * el.clientHeight) / el.scrollHeight);
+      const ratio = (el.scrollHeight - el.clientHeight) / Math.max(1, el.clientHeight - thumb);
+      const move = (ev: PointerEvent) => {
+        if (ev.pointerId !== id || native) return;
+        const dy = ev.clientY - y0;
+        if (onBar) {
+          if (el.scrollTop !== mine) {
+            native = true;
+            return;
+          }
+          el.scrollTop = top0 + dy * ratio;
+          mine = el.scrollTop;
+          return;
+        }
+        if (!panning && Math.abs(dy) >= 8) {
+          panning = true;
+          try {
+            el.setPointerCapture(id);
+          } catch {
+            /* 素通し */
+          }
+        }
+        if (!panning) return;
+        el.scrollTop = top0 - dy;
+      };
+      const end = (ev: PointerEvent) => {
+        if (ev.pointerId !== id) return;
+        el.removeEventListener("pointermove", move);
+        el.removeEventListener("pointerup", end);
+        el.removeEventListener("pointercancel", end);
+        if (panning && !onBar) {
+          // 送ったあとの click（押したボタン）は捨てる
+          const eat = (c: Event) => {
+            c.stopPropagation();
+            c.preventDefault();
+          };
+          el.addEventListener("click", eat, { capture: true, once: true });
+          setTimeout(() => el.removeEventListener("click", eat, { capture: true }), 0);
+        }
+      };
+      el.addEventListener("pointermove", move);
+      el.addEventListener("pointerup", end);
+      el.addEventListener("pointercancel", end);
+    });
+  }
+
+  /** 枠の上・下に続きがあるかの印（★V243: 細いスクロールバーも出すが、端の線でも今までどおり知らせる） */
   private markColorRowsMore(el: HTMLElement) {
     el.classList.toggle("more-up", el.scrollTop > 1);
     el.classList.toggle("more-down", el.scrollTop + el.clientHeight < el.scrollHeight - 1);
@@ -4236,6 +4968,10 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
       // M13-2b (T-3): 横と縦を別々に。数値欄は**中心基準**（従来の等比と同じ流儀。対辺を止めるのは辺ハンドルのドラッグ）
       $("#ed-x-scalex").addEventListener("input", (e) => this.setXformScaleInput("x", (e.target as HTMLInputElement).value)); // ★V214
       $("#ed-x-scaley").addEventListener("input", (e) => this.setXformScaleInput("y", (e.target as HTMLInputElement).value)); // ★V214
+      // V251a (A-281): 数値欄の Enter＝確定・Esc＝取り消し（欄にフォーカスがある間、ウィンドウのキー処理は何もしないので、ここで受ける）
+      $("#ed-x-angle").addEventListener("keydown", (e) => this.onXformNumKey(e as KeyboardEvent, (v) => this.setXformAngleInput(v)));
+      $("#ed-x-scalex").addEventListener("keydown", (e) => this.onXformNumKey(e as KeyboardEvent, (v) => this.setXformScaleInput("x", v)));
+      $("#ed-x-scaley").addEventListener("keydown", (e) => this.onXformNumKey(e as KeyboardEvent, (v) => this.setXformScaleInput("y", v)));
       $("#ed-x-snap").addEventListener("click", () => {
         this.snap15 = !this.snap15;
         this.buildToolOptions();
@@ -5311,6 +6047,22 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
     this.toneOpen = v === true;
   }
 
+  /** ★V243 (A-139): 設定の描き味を戻す（false のときだけ切る＝設定に無い・壊れた値は今までの既定〔全部オン〕）。
+   *  開いている画面があればチップも合わせる */
+  restoreFeel(stabilizer: unknown, pressure: unknown, pixelGrid: unknown) {
+    this.stabilizer = stabilizer !== false;
+    this.pressureEnabled = pressure !== false;
+    this.gridEnabled = pixelGrid !== false;
+    if (!this.mounted) return;
+    for (const [id, on] of [["ed-tog-stab", this.stabilizer], ["ed-tog-press", this.pressureEnabled], ["ed-tog-grid", this.gridEnabled]] as const) {
+      const el = document.getElementById(id);
+      if (!el) continue;
+      el.classList.toggle("on", on);
+      el.setAttribute("aria-pressed", String(on));
+    }
+    this.applyZoom();
+  }
+
 
 
 
@@ -5337,6 +6089,8 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
     main.style.setProperty("--ed-tools-w", `${cT ? COLLAPSED_PX : this.layout.toolsW}px`);
     main.style.setProperty("--ed-side-w", `${cS ? COLLAPSED_PX : this.layout.sideW}px`);
     main.style.setProperty("--ed-tl-h", `${cL ? COLLAPSED_PX : this.layout.tlH}px`);
+    // ★V244b (A-226): 並べた列の幅（閉じている・別ウィンドウ・右の列を畳んだとき〔キャンバス集中も〕は 0）
+    main.style.setProperty("--ed-dock-w", `${this.dockTrackPx()}px`);
     // V158 (L-1): 右パネルの上下比。段を畳んでいるときは相手を目いっぱいにする
     const side = document.getElementById("ed-side");
     if (side) {
@@ -5581,7 +6335,7 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
       const side = document.getElementById("ed-side");
       const h = side?.clientHeight ?? 0;
       if (h > 0) {
-        const BOT_MIN = 168; // .side-bot の min-height と同じ
+        const BOT_MIN = this.layersMin.m3; // .side-bot の min-height と同じ（★V244b (A-224): 測った値）
         const maxPct = ((h - SPLIT - BOT_MIN) / h) * 100;
         val = Math.max(LAYOUT_RANGE[key][0], Math.min(val, maxPct));
       }
@@ -5591,7 +6345,8 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
       const w = main.clientWidth;
       if (w > 0) {
         const other = key === "toolsW" ? this.layout.sideW : this.layout.toolsW;
-        const maxHere = w - PAD - SPLIT * 2 - other - 360;
+        // ★V244b (A-226): 並べた列があるときはそのぶんも引く（絵の場所 360 を残す決まりは前と同じ）
+        const maxHere = w - PAD - SPLIT * 2 - other - 360 - this.dockTrackPx();
         val = Math.max(LAYOUT_RANGE[key][0], Math.min(val, maxHere));
       }
     } else {
@@ -6523,7 +7278,7 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
       return;
     }
     sc.classList.add("pan");
-    const border = wrap.clientLeft || 0; // 枠線（.cvwrap の 4px）。回転前の箱の左上を決めるのに使う
+    const border = wrap.clientLeft || 0; // 枠線（.cvwrap の線・★V243 で 4px → 2px。その場で読む）。回転前の箱の左上を決めるのに使う
     const place = () => {
       const lay = panLayout(sc.clientWidth, sc.clientHeight, z, this.viewRot, this.viewFlipH, border);
       sizer.style.width = `${lay.sizerW}px`;
@@ -7850,6 +8605,7 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
     }
     const range = pasteRange(this.rangeSel, this.project.frames.length);
     this.pasteRangeKey = range ? `${range.a}-${range.b}` : "";
+    this.updatePaperBulkButtons(range); // V251a
     const paste = document.querySelector("#ed-lc-paste") as HTMLButtonElement | null;
     const over = document.querySelector("#ed-lc-paste-over") as HTMLButtonElement | null;
     if (!paste || !over) return;
@@ -7885,6 +8641,20 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
     over.title = ld
       ? t("ed.layerclip.pasteOverTo.title", { layer: full })
       : t("ed.layerclip.pasteOver.title");
+  }
+
+  /** V251a (A-281): 紙の色のまとめボタンの文と出し分け（範囲は貼り付けと同じ pasteRange） */
+  private updatePaperBulkButtons(range: { a: number; b: number } | null) {
+    const some = document.querySelector("#ed-paper-range") as HTMLButtonElement | null;
+    const all = document.querySelector("#ed-paper-all") as HTMLButtonElement | null;
+    if (!some || !all) return;
+    some.hidden = !range;
+    if (range) {
+      const n = range.b - range.a + 1;
+      some.textContent = t("ed.color.paper.toRange.btn", { n });
+      some.title = t("ed.color.paper.toRange.title", { from: range.a + 1, to: range.b + 1, n });
+    }
+    all.title = t("ed.color.paper.toAll.title");
   }
 
   /** M11-19: 貼り付けボタン列（#ed-layerclip）が見えていなければ見える位置へスクロール
@@ -8264,6 +9034,23 @@ export class Editor extends EditorCore<EditorCallbacks, HTMLCanvasElement> {
     const dx = e.code === "ArrowLeft" ? -step : e.code === "ArrowRight" ? step : 0;
     const dy = e.code === "ArrowUp" ? -step : e.code === "ArrowDown" ? step : 0;
     if (this.nudgeArrow(dx, dy)) e.preventDefault();
+  }
+
+  /** V251a (A-281): 変形の数値欄の Enter（テンキーも）と Esc。Enter は今の字を当ててからキーの確定と同じ道（コアの enterKey）、
+   *  Esc は取り消しの道（コアの escapeKey）。IME の変換中と、押しっぱなしのくり返しでは働かない。確定のあとはフォーカスを外す
+   *  （次のショートカットがそのまま効く・同じ Enter が再生やボタンに流れない） */
+  private onXformNumKey(e: KeyboardEvent, apply: (value: string) => void) {
+    const enter = e.key === "Enter";
+    if (!enter && e.key !== "Escape") return;
+    if (e.isComposing || e.keyCode === 229) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.repeat) return;
+    const input = e.target as HTMLInputElement;
+    if (enter) apply(input.value);
+    input.blur();
+    if (enter) this.enterKey(false);
+    else this.escapeKey();
   }
 
   private onKeyDown(e: KeyboardEvent) {

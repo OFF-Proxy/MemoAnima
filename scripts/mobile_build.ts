@@ -27,7 +27,7 @@
 // ★確かめ画面の目印は Rust の側（印の中だけの命令の名前）。画面のファイル（dist-mobile/）は実行ファイルの中で縮めて入る（Tauri の既定の
 //  compression）ので、画面の字では見えない。
 // ★チームの ID は APPLE_DEVELOPMENT_TEAM（無ければキーチェーンの開発用の証明書から導出）。画面にもファイルにも出さない。
-import { spawnSync } from "node:child_process";
+import { spawnSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -367,6 +367,36 @@ function runMasked(cmd: string, a: string[], env: NodeJS.ProcessEnv, team: strin
   return r.status ?? 1;
 }
 
+/** ★V245q (部B): 印のビルドだけ使う。spawnSync は待っている間 Node の信号の受け手が動かない（SIGINT は exit の出来事も来ない）ので、
+ *  非同期で子を走らせ、SIGINT・SIGTERM・SIGHUP が来たら onSignal（＝Info.ios.plist を元の字に戻す）を呼んでから子を止めて終わる */
+export const PIP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+export function runMaskedAsync(cmd: string, a: string[], env: NodeJS.ProcessEnv, team: string, onSignal: () => void): Promise<number> {
+  return new Promise((resolve) => {
+    const child = spawn(cmd, a, { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (d: Buffer) => (out += d.toString("utf8")));
+    child.stderr.on("data", (d: Buffer) => (err += d.toString("utf8")));
+    const handlers = PIP_SIGNALS.map((sig) => {
+      const h = () => {
+        onSignal();
+        child.kill("SIGTERM");
+        console.error(`\n${sig} を受けた: Info.ios.plist を元の字に戻して終わる`);
+        process.exit(128 + (sig === "SIGINT" ? 2 : sig === "SIGTERM" ? 15 : 1));
+      };
+      process.on(sig, h);
+      return [sig, h] as const;
+    });
+    child.on("close", (code) => {
+      for (const [sig, h] of handlers) process.off(sig, h);
+      const mask = (x: string) => x.split(team).join("<TEAM>").split(os.homedir()).join("~");
+      process.stdout.write(mask(out).split("\n").slice(-60).join("\n"));
+      process.stderr.write(mask(err).split("\n").slice(-60).join("\n"));
+      resolve(code ?? 1);
+    });
+  });
+}
+
 function newest(dir: string, re: RegExp, wantDir: boolean): string | null {
   if (!existsSync(dir)) return null;
   let best: { p: string; t: number } | null = null;
@@ -393,12 +423,12 @@ function infoPlist(target: string): Record<string, unknown> | null {
 }
 
 /** Info.plist の値を確かめる（Bundle ID・版・ビルド番号・最低の OS・ファイル App・暗号・1 つの窓） */
-export function checkInfo(info: Record<string, unknown>, buildNumber: string, version: string): string[] {
+export function checkInfo(info: Record<string, unknown>, buildNumber: string, version: string, bundleId: string = IOS_EXPECT.bundleId): string[] {
   const bad: string[] = [];
   const want = (k: string, v: unknown) => {
     if (JSON.stringify(info[k]) !== JSON.stringify(v)) bad.push(`${k} が ${JSON.stringify(info[k])}（期待 ${JSON.stringify(v)}）`);
   };
-  want("CFBundleIdentifier", IOS_EXPECT.bundleId);
+  want("CFBundleIdentifier", bundleId);
   want("CFBundleShortVersionString", version);
   want("CFBundleVersion", buildNumber);
   want("MinimumOSVersion", IOS_EXPECT.minimumOs);
@@ -426,10 +456,87 @@ export const IPAD_ORIENTATIONS = ["UIInterfaceOrientationPortrait", "UIInterface
  *  入れられなければ止める（ペンのダブルタップの受け口が無いビルドを、あるつもりで配らない） */
 /** ★V231 (M-4): 出し入れの iOS のネイティブ（MAIo.m）と、写真に足す許可の説明の 7 言語（<言語>.lproj/InfoPlist.strings） */
 export const IOS_EXTRA_LANGS = ["ja", "en", "es", "pt-BR", "ko", "zh-Hans", "zh-Hant"];
-export const IOS_EXTRA_FILES = ["MAPencilTap.m", "MAIo.m", ...IOS_EXTRA_LANGS.map((l) => `${l}.lproj/InfoPlist.strings`)];
+export const IOS_EXTRA_FILES = ["MAPencilTap.m", "MAIo.m", "MAGallery.m", ...IOS_EXTRA_LANGS.map((l) => `${l}.lproj/InfoPlist.strings`), "MAStore.swift"];
 export function iosExtraNeedsRegen(pbxproj: string, files: readonly string[] = IOS_EXTRA_FILES): boolean {
   return files.some((f) => !pbxproj.includes(f));
 }
+/** ★V245 (M-5): 偽のギャラリーへ origin を替える道（MA_GALLERY_DEV）は、確かめ画面の印のビルドのときだけ MAGallery.m の頭に定義を足して当てる。
+ *  配る版（印なし）は定義が無い＝その道も偽の行き先の字も入らない（v245_smoke [X]） */
+export const GALLERY_DEV_DEFINE = "#define MA_GALLERY_DEV 1\n";
+/** ★V245z (A-269): 確かめ画面の印のビルドの MAStore.swift は、MA:STORE の印の間を下の字に入れ替えて当てる。
+ *  本物の Product.purchase() と AppStore.sync() の行は残らない。StoreKit の門（available）は、差し込んだ試しの部品が
+ *  testReady で買う道と同期の道を渡すまで閉じたまま＝部品が無い・まだ、の間は StoreKit を 1 回も呼ばない。配る版（印なし）は元の字のまま */
+export const STORE_DEV_MARK = "testReady:sync:";
+export const STORE_DEV_BLOCKS: Record<string, string> = {
+  GATE: `    private static var testBuy: ((String, String, @escaping (String, String?) -> Void) -> Void)?
+    private static var testSync: ((@escaping (Bool) -> Void) -> Void)?
+    @objc static var available: Bool { testBuy != nil }
+    @objc(${STORE_DEV_MARK}) static func testReady(_ buy: @escaping (String, String, @escaping (String, String?) -> Void) -> Void, sync: @escaping (@escaping (Bool) -> Void) -> Void) {
+        main { testBuy = buy; testSync = sync }
+    }
+`,
+  PURCHASE: `        guard let buy = testBuy else { main { done("not_available", nil) }; return }
+        buy(product, token) { word, id in main { done(word, id) } }
+`,
+  SYNC: `        guard let run = testSync else { main { done(false) }; return }
+        run { ok in main { done(ok) } }
+`,
+};
+export function storeDevSource(src: string): string {
+  let out = src;
+  for (const [name, body] of Object.entries(STORE_DEV_BLOCKS)) {
+    const re = new RegExp(`( *// MA:STORE-${name}-BEGIN\\n)[\\s\\S]*?( *// MA:STORE-${name}-END\\n)`, "g");
+    if ((out.match(re) ?? []).length !== 1) throw new Error(`MAStore.swift の MA:STORE-${name} の印が 1 組でない（試しの形に入れ替えられない＝止める）`);
+    out = out.replace(re, (_m, a: string, b: string) => a + body + b);
+  }
+  return out;
+}
+/** ★V245p (A-214): ピクチャーインピクチャーの試しのネイティブ（確かめ画面の印のビルドのときだけ当てる・配る版には入れない＝IOS_EXTRA_FILES に入れない）。
+ *  印なしのビルドで gen/apple に前の試しのファイルが残っていたら、消して Xcode のプロジェクトも作り直す（project.yml は Sources の中を全部入れるため） */
+export const IOS_PIP_PROBE_FILE = "MAPipProbe.m";
+/** ★V245p: 印のビルドだけ、Info.plist に UIBackgroundModes の audio を足す（Tauri は src-tauri/Info.ios.plist を混ぜる＝ビルドの間だけ足して必ず戻す） */
+export const IOS_PIP_BGMODES_XML = "  <key>UIBackgroundModes</key>\n  <array>\n    <string>audio</string>\n  </array>\n";
+/** ★V245q (部C): 作者の実機で小さな窓を試すための 2 つの道。**確かめ画面の印のビルド（--devcheck）のときだけ**読む（印なしでは環境変数があっても効かない）。
+ *  MA_PIP_TEST_ID=1 … 識別子と名前を替える（TestFlight のメモアニマを上書きしない・作品の置き場も別）。作業用の別の写し（git worktree）でだけ走る
+ *  MA_PIP_NO_BGMODES=1 … UIBackgroundModes（audio）を足さない（あり／無しを同じ識別子で入れ替えて試す） */
+export const PIP_TEST_BUNDLE_ID = "com.arcana.memoanima.v245test";
+export const PIP_TEST_NAME = "MA\u8a66\u3057";
+export function pipTestOptions(env: NodeJS.ProcessEnv, devcheck: boolean): { testId: boolean; noBg: boolean } {
+  return { testId: devcheck && env.MA_PIP_TEST_ID === "1", noBg: devcheck && env.MA_PIP_NO_BGMODES === "1" };
+}
+/** ★V245q (部B): Info.ios.plist に UIBackgroundModes が残っているか（印なしのビルドが始める前に見る） */
+export function pipLeftover(infoIosPlist: string): boolean {
+  return infoIosPlist.includes("UIBackgroundModes");
+}
+/** ★V244u (録音の下見): iPhone で「マイクを開く」試しをするための道。**確かめ画面の印のビルド（--devcheck）で、作業用の別の写し（git worktree）のときだけ**読む。
+ *  MA_REC_TEST_MIC=1 … 識別子 com.arcana.memoanima.v244utest・名前「MA録音試し」に替え、Info.ios.plist にマイクを使う理由の文（REC_MIC_MARK を含む）を
+ *  ビルドの間だけ足す（終わったら・途中で止まっても戻す）。UIBackgroundModes は足さない（配る版と同じ形で試す）。
+ *  印なし（配る版）は、この環境変数があっても・Info.ios.plist にこの文が残っていても・できた .ipa／.app にこの文があっても断る（pipTraceProblems） */
+export const REC_TEST_BUNDLE_ID = "com.arcana.memoanima.v244utest";
+export const REC_TEST_NAME = "MA\u9332\u97f3\u8a66\u3057";
+export const REC_MIC_MARK = "MA-REC-TEST(V244u)"; // ASCII だけ（バイナリの plist は日本語を UTF-16 で持つので、字の探し方が変わらないように）
+export const IOS_REC_MIC_XML = `  <key>NSMicrophoneUsageDescription</key>\n  <string>${REC_MIC_MARK}: test build only</string>\n`;
+export function recTestOptions(env: NodeJS.ProcessEnv, devcheck: boolean): { mic: boolean; refused: boolean } {
+  const on = env.MA_REC_TEST_MIC === "1";
+  return { mic: devcheck && on, refused: !devcheck && on };
+}
+/** Info.ios.plist にマイクの試しの文が残っているか（印なしのビルドが始める前に見る） */
+export function recLeftover(infoIosPlist: string): boolean {
+  return infoIosPlist.includes(REC_MIC_MARK);
+}
+/** ★V245q (部B): 印なしで作った .ipa／.app に試しの物が入っていないことを見る（Info.plist の UIBackgroundModes・実行ファイルの MAPipProbe と [V245p native]）。問題の文を返す */
+export function pipTraceProblems(target: string): string[] {
+  const bad: string[] = [];
+  const info = infoPlist(target);
+  if (info && "UIBackgroundModes" in info) bad.push("Info.plist に UIBackgroundModes がある（配る版に入れない）");
+  if (info && typeof info.NSMicrophoneUsageDescription === "string" && info.NSMicrophoneUsageDescription.includes(REC_MIC_MARK)) bad.push("Info.plist にマイクの試しの文がある（配る版に入れない）");
+  const needles = [Buffer.from("MAPipProbe"), Buffer.from("[V245p native]"), Buffer.from(REC_MIC_MARK), Buffer.from(STORE_DEV_MARK)];
+  const entries = contents(target);
+  for (const e of entries) for (const n of needles) if (e.data.includes(n)) bad.push(`${e.name} に「${n.toString()}」の字がある（試しのネイティブが入っている）`);
+  return bad;
+}
+let pipProbe = false;
+let galleryDevDefine = false; // ★V245: buildIos が確かめ画面の印のときだけ立てる（引数にすると V225 [Q] の見る字 iosApplyExtra(gen, team) が変わる）
 function iosApplyExtra(gen: string, team: string): string {
   const srcDir = path.join(root, "src-tauri", "ios-extra");
   const dstDir = path.join(gen, "Sources", "animemo");
@@ -438,8 +545,23 @@ function iosApplyExtra(gen: string, team: string): string {
     process.exit(1);
   }
   let copied = 0;
+  // ★V245p: 試しのネイティブ。印のビルドだけ当てる・印なしなら前の試しの残りを消す（プロジェクトに入っていたら作り直す）
+  const probeDst = path.join(dstDir, IOS_PIP_PROBE_FILE);
+  let probeGone = false;
+  if (pipProbe) {
+    const src = readFileSync(path.join(srcDir, IOS_PIP_PROBE_FILE));
+    if (!existsSync(probeDst) || !readFileSync(probeDst).equals(src)) {
+      writeFileSync(probeDst, src);
+      copied++;
+    }
+  } else if (existsSync(probeDst)) {
+    rmSync(probeDst);
+    probeGone = true;
+  }
   for (const f of IOS_EXTRA_FILES) {
-    const src = readFileSync(path.join(srcDir, f));
+    let src = readFileSync(path.join(srcDir, f));
+    if (f === "MAGallery.m" && galleryDevDefine) src = Buffer.concat([Buffer.from(GALLERY_DEV_DEFINE), src]);
+    if (f === "MAStore.swift" && galleryDevDefine) src = Buffer.from(storeDevSource(src.toString("utf8"))); // ★V245z (A-269)
     const dst = path.join(dstDir, f);
     mkdirSync(path.dirname(dst), { recursive: true }); // ★V231: <言語>.lproj
     if (!existsSync(dst) || !readFileSync(dst).equals(src)) {
@@ -449,7 +571,8 @@ function iosApplyExtra(gen: string, team: string): string {
   }
   const pbx = path.join(gen, "animemo.xcodeproj", "project.pbxproj");
   let regen = false;
-  if (!existsSync(pbx) || iosExtraNeedsRegen(readFileSync(pbx, "utf8"))) {
+  const pbxHasProbe = existsSync(pbx) && readFileSync(pbx, "utf8").includes(IOS_PIP_PROBE_FILE);
+  if (!existsSync(pbx) || iosExtraNeedsRegen(readFileSync(pbx, "utf8")) || (pipProbe && !pbxHasProbe) || (!pipProbe && (probeGone || pbxHasProbe))) {
     regen = true;
     // XcodeGen は PATH から。無ければ、Mac の作業用ユーザーの置き場（ホームの下の tools/xcodegen/bin＝HANDOFF §2-1）を見る
     const local = path.join(os.homedir(), "tools", "xcodegen", "bin", "xcodegen");
@@ -466,15 +589,76 @@ function iosApplyExtra(gen: string, team: string): string {
     console.error("ios-extra のファイルが Xcode のプロジェクトに入っていない（当てられない＝止める）");
     process.exit(1);
   }
+  if (readFileSync(pbx, "utf8").includes(IOS_PIP_PROBE_FILE) !== pipProbe) {
+    console.error(`試しのネイティブ（${IOS_PIP_PROBE_FILE}）が Xcode のプロジェクトに${pipProbe ? "入っていない" : "残っている（配る版に入れない＝止める）"}`);
+    process.exit(1);
+  }
   return `写した ${copied}・プロジェクト ${regen ? "作り直した" : "そのまま"}`;
 }
 
-function buildIos(buildNumber: string, devcheck: boolean, sim: boolean): void {
+/** ★V245q (部C): 作業用の別の写しの gen/apple の識別子と名前を、試し用に替えて XcodeGen で作り直す（作者の作品の入った TestFlight のメモアニマと並べて入れる） */
+function iosApplyTestId(gen: string, team: string, id: string = PIP_TEST_BUNDLE_ID, name: string = PIP_TEST_NAME): void {
+  const yml = path.join(gen, "project.yml");
+  let y = readFileSync(yml, "utf8");
+  y = y.replace(/PRODUCT_BUNDLE_IDENTIFIER: .*/, `PRODUCT_BUNDLE_IDENTIFIER: ${id}`).replace(/PRODUCT_NAME: .*/, "PRODUCT_NAME: MAtest");
+  writeFileSync(yml, y);
+  const ip = path.join(gen, "animemo_iOS", "Info.plist");
+  let x = readFileSync(ip, "utf8");
+  if (x.includes("CFBundleDisplayName")) x = x.replace(/(<key>CFBundleDisplayName<\/key>\s*<string>)[^<]*(<\/string>)/, `$1${name}$2`); // ★V244u: 前の試しの名前が残っていても替える
+  else x = x.replace(/<key>CFBundleName<\/key>/, `<key>CFBundleDisplayName</key>\n\t<string>${name}</string>\n\t<key>CFBundleName</key>`);
+  writeFileSync(ip, x);
+  const local = path.join(os.homedir(), "tools", "xcodegen", "bin", "xcodegen");
+  const onPath = spawnSync("xcodegen", ["--version"], { encoding: "utf8" }).status === 0;
+  const r = spawnSync(onPath ? "xcodegen" : local, ["generate"], { cwd: gen, encoding: "utf8" });
+  if (r.status !== 0) {
+    console.error(`XcodeGen で試し用の識別子のプロジェクトを作れない: ${(r.stderr ?? "").split(team).join("<TEAM>").slice(-300)}`);
+    process.exit(1);
+  }
+  console.log(`試し用の識別子 ${id}・名前「${name}」に替えた（作業用の別の写しの gen/apple）`);
+}
+
+async function buildIos(buildNumber: string, devcheck: boolean, sim: boolean): Promise<void> {
+  galleryDevDefine = devcheck;
+  pipProbe = devcheck;
+  const opt = pipTestOptions(process.env, devcheck);
+  const rec = recTestOptions(process.env, devcheck);
+  // ★V244u: マイクの試しの印は確かめ画面の印のビルドだけ（印なしでは環境変数があっても断る）。小さな窓の試しの識別子とは同時に使わない
+  if (rec.refused) {
+    console.error("MA_REC_TEST_MIC は確かめ画面の印のビルド（--devcheck）だけ（配る版にマイクの試しを入れない）");
+    process.exit(1);
+  }
+  if (rec.mic && (opt.testId || opt.noBg)) {
+    console.error("MA_REC_TEST_MIC と MA_PIP_TEST_ID・MA_PIP_NO_BGMODES は同時に使わない（試しの識別子が 2 つになる）");
+    process.exit(1);
+  }
+  // ★V245q (部B): 印なし（配る版）は、Info.ios.plist に UIBackgroundModes が残っていたら始める前に止める（前の印のビルドが途中で止まった残り）
+  if (!devcheck) {
+    const left = readFileSync(path.join(root, "src-tauri", "Info.ios.plist"), "utf8");
+    if (pipLeftover(left)) {
+      console.error("src-tauri/Info.ios.plist に UIBackgroundModes が残っている（前の確かめ用ビルドが途中で止まった残り）＝配る版に入るので始めない");
+      console.error("  戻し方: git checkout -- src-tauri/Info.ios.plist");
+      process.exit(1);
+    }
+    if (recLeftover(left)) {
+      console.error("src-tauri/Info.ios.plist にマイクの試しの文が残っている（前の確かめ用ビルドが途中で止まった残り）＝配る版に入るので始めない");
+      console.error("  戻し方: git checkout -- src-tauri/Info.ios.plist");
+      process.exit(1);
+    }
+  }
+  const testIdent = rec.mic ? { id: REC_TEST_BUNDLE_ID, name: REC_TEST_NAME } : opt.testId ? { id: PIP_TEST_BUNDLE_ID, name: PIP_TEST_NAME } : null;
   const team = teamId();
   const gen = path.join(root, "src-tauri", "gen", "apple");
   if (!existsSync(gen)) {
     console.error("src-tauri/gen/apple が無い（先に ios-init）");
     process.exit(1);
+  }
+  if (testIdent) {
+    // 識別子を替えるのは作業用の別の写し（git worktree＝.git がファイル）だけ。本物の作業場の gen/apple を汚さない
+    if (sim || !statSync(path.join(root, ".git")).isFile()) {
+      console.error(`${rec.mic ? "MA_REC_TEST_MIC" : "MA_PIP_TEST_ID"} は実機向け（--sim なし）で、作業用の別の写し（git worktree）でだけ使える（本物の作業場の gen/apple を汚さない）`);
+      process.exit(1);
+    }
+    iosApplyTestId(gen, team, testIdent.id, testIdent.name);
   }
   if (!sim) {
     const exportOptions = path.join(gen, "ExportOptions.plist");
@@ -491,16 +675,33 @@ function buildIos(buildNumber: string, devcheck: boolean, sim: boolean): void {
   console.log(`ios-extra（ペンのダブルタップの受け口・出し入れのネイティブ・写真の許可の説明）: ${iosApplyExtra(gen, team)}`);
   const env: NodeJS.ProcessEnv = { ...process.env, APPLE_DEVELOPMENT_TEAM: team, CARGO_ENCODED_RUSTFLAGS: `--remap-path-prefix=${os.homedir()}=~` };
   delete env.RUSTFLAGS;
+  env.TAURI_MA_BUILD_NUMBER = buildNumber; // ★V245w: 記録の起動の行に書くビルドの番号
   if (devcheck) env.MEMOANIMA_MOBILE_DEVCHECK = "1";
   else delete env.MEMOANIMA_MOBILE_DEVCHECK;
-  const config = JSON.stringify({ bundle: { iOS: { bundleVersion: buildNumber } } });
+  const config = JSON.stringify(testIdent ? { identifier: testIdent.id, productName: testIdent.name, bundle: { iOS: { bundleVersion: buildNumber } } } : { bundle: { iOS: { bundleVersion: buildNumber } } });
   const a = ["tauri", "ios", "build", "--ci", "--config", config];
   if (sim) a.push("--target", "aarch64-sim");
-  else a.push("--export-method", "app-store-connect");
+  else a.push("--export-method", testIdent ? "debugging" : "app-store-connect"); // 試しの識別子は開発用の署名（端末に入れる）
   if (devcheck) a.push("--features", "mobile-devcheck");
   console.log(`== npx tauri ios build（${sim ? "シミュレーター" : "TestFlight 用"}・ビルド番号 ${buildNumber}・確かめ画面の印 ${devcheck ? "あり" : "なし"}・remap は CARGO_ENCODED_RUSTFLAGS）==`);
   const started = Date.now();
-  const status = runMasked("npx", a, env, team);
+  // ★V245p: 印のビルドの間だけ Info.ios.plist に UIBackgroundModes を足す（終わったら・途中で止まっても必ず元の字に戻す）
+  const infoPlistPath = path.join(root, "src-tauri", "Info.ios.plist");
+  const infoOrig = readFileSync(infoPlistPath, "utf8");
+  const restoreInfo = () => writeFileSync(infoPlistPath, infoOrig);
+  // ★V244u: マイクの試しのときは UIBackgroundModes を足さず、マイクの文を足す（配る版と同じ形で試す）
+  const infoAdd = (devcheck && !opt.noBg && !rec.mic ? IOS_PIP_BGMODES_XML : "") + (rec.mic ? IOS_REC_MIC_XML : "");
+  if (infoAdd) {
+    const at = infoOrig.lastIndexOf("</dict>");
+    if (at < 0 || infoOrig.includes("UIBackgroundModes") || infoOrig.includes("NSMicrophoneUsageDescription")) {
+      console.error("Info.ios.plist に試しの鍵を足せない（</dict> が無い・または元からある）");
+      process.exit(1);
+    }
+    process.on("exit", restoreInfo);
+    writeFileSync(infoPlistPath, infoOrig.slice(0, at) + infoAdd + infoOrig.slice(at));
+  }
+  const status = devcheck ? await runMaskedAsync("npx", a, env, team, restoreInfo) : runMasked("npx", a, env, team); // ★V245q: 印のビルドは信号でも戻せる形で走らせる
+  if (infoAdd) restoreInfo();
   if (status !== 0) {
     console.error(`ビルドが失敗しました（終了コード ${status}）`);
     process.exit(1);
@@ -517,11 +718,22 @@ function buildIos(buildNumber: string, devcheck: boolean, sim: boolean): void {
     console.error("Info.plist が読めない");
     process.exit(3);
   }
-  const bad = checkInfo(info, buildNumber, version);
+  const bad = checkInfo(info, buildNumber, version, testIdent ? testIdent.id : IOS_EXPECT.bundleId);
   console.log(`  Bundle ID ${String(info.CFBundleIdentifier)}・版 ${String(info.CFBundleShortVersionString)}・ビルド番号 ${String(info.CFBundleVersion)}・最低の iOS ${String(info.MinimumOSVersion)}・UIDeviceFamily ${JSON.stringify(info.UIDeviceFamily)}`);
   if (bad.length) {
     for (const b of bad) console.error(`  ✗ ${b}`);
     process.exit(3);
+  }
+  // ★V245z (A-269): 印のビルドに試しの形の StoreKit の門が入っていなければ止める（本物のストアへ行けるビルドで試さない）
+  if (devcheck && !contents(out).some((e) => e.data.includes(Buffer.from(STORE_DEV_MARK)))) {
+    console.error("  ✗ 確かめ画面の印のビルドに StoreKit の試しの門（MAStore の testReady）が入っていない＝このビルドは起動しない");
+    process.exit(3);
+  }
+  if (!devcheck) {
+    const trace = pipTraceProblems(out);
+    for (const t of trace) console.error(`  ✗ ${t}`);
+    if (trace.length) process.exit(3);
+    console.log("  試しの物（UIBackgroundModes・MAPipProbe・[V245p native]）: ○ 入っていない");
   }
   if (!scanTarget(out, devcheck)) process.exit(2);
   // ★画面のファイル（dist-mobile）は実行ファイルの中で縮めて入るので、組み立てる前の形で同じ走査をする（ホームのパス・確かめ画面の目印＝
@@ -586,6 +798,15 @@ export const PREVIOUS_MAIN_ACTIVITY_SHA256: readonly string[] = [
   "f141981ef096dbdd3ff068da6de5916efe5b0481facc10aef6cb2a111f3dc3a0", // V229 E（090487f0）
   "cd380c8edf66115511d798cf786ba873ce68318fb4d89acd1134ded3ec0ea852", // V229 F・V237・B7（d8985e12・88839ebe・76238a2）
   "e7cca71adc79e3c77de88182e12078431d670d32981f5a0627f271ad955caabe", // V242（537f0583）
+  "d10c5ba75d8027bc8af43e2521173c2e23bc937593554b8a743b1490067d199d", // V246 の途中（2464ed18・onDestroy を足す前）
+  "f65f5063d2cd01b5c25009e4c823261df4ad35be757439ec011d5c26ec8d968d", // V246・V246b（9428a2f7〜0c33e0e5・ギャラリーのファイルを選ぶ欄を足す前）
+  "7346e8742daf05f2121439267a0b8ad4fc26dd2e41e84a8b27cb35537fd2c732", // V246c の途中（78631321・選んだ URI の絞りを足す前）
+  "3958ad5adb62d84c742bdc8b127d4d304404f4bd31876a337311f31cd449e566", // V246f の途中（af8bee64・openExternal に @Keep を足す前）
+  "89f404450b84173146f81b440e613568da4b0d7cc9bda5870947b93747c2de2c", // V246e まで（規約・プライバシーポリシー・外部送信を開く openExternal を足す前）
+  "f56ca8f31ab3a7ebefc57f9cd8c5bf00ae1eb94ac82e77b26fd2ee26b42b7b8e", // V246d まで（c9c9be89・V246e の注釈の言い換えと選ぶ欄の守りを足す前）
+  "ba541c08a4df5d33f79a4a52616f28fdef5b26405dcfb44df4f2bf74ea716d16", // V246f・V249a まで（e544aeb7〜9491f413・ギャラリーを開くまで WebView の通信を止めるのを足す前）
+  "03b8c3f057c5071bb8cc259216740e7b094c8ee11c0fc7a2b2b831c175e97687", // V246g（d32b841d・通信を開ける待ちに上限を足す前）
+  "99c04ebcd06575f070a377a634a9078c0ef1620681d77a1c7a8fd294b4a0875f", // V246g（86a3a949・開いたあとも下調べを止める前）
 ];
 
 /** squash した字の SHA-256 */
@@ -659,8 +880,291 @@ export function patchIoManifest(manifest: string): string | null {
   return withProvider.slice(0, close) + filters + "\n        " + withProvider.slice(close);
 }
 
+// ---------------- ★V246c (D-M1-9): クラウドのバックアップに入れない ----------------
+/** 端末から端末への引っ越し・Google のクラウドのバックアップの両方で、アプリの置き場を全部外す規則（Android 12〜の dataExtractionRules）。
+ *  作品・設定・オートセーブ・WebView の Cookie（ギャラリーのログイン）が Google のクラウドへ行かない。API 30 以下は android:allowBackup="false" が両方を外す */
+export const BACKUP_RULES_NAME = "ma_backup_rules";
+const BACKUP_DOMAINS = ["root", "file", "database", "sharedpref", "external", "device_root", "device_file", "device_database", "device_sharedpref"] as const;
+export const BACKUP_RULES_XML = `<?xml version="1.0" encoding="utf-8"?>
+<!-- V246c (D-M1-9): クラウドのバックアップにも、端末から端末への引っ越しにも、アプリの置き場を入れない。scripts/mobile_build.ts が当てる -->
+<data-extraction-rules>
+    <cloud-backup>
+${BACKUP_DOMAINS.map((d) => `        <exclude domain="${d}" />`).join("\n")}
+    </cloud-backup>
+    <device-transfer>
+${BACKUP_DOMAINS.map((d) => `        <exclude domain="${d}" />`).join("\n")}
+    </device-transfer>
+</data-extraction-rules>
+`;
+/** AndroidManifest.xml の <application> に android:allowBackup="false" と android:dataExtractionRules を当てた字を返す（純関数・2 回当てても同じ字・前にあった allowBackup・dataExtractionRules・fullBackupContent は外してから）。
+ *  <application> が 1 つでなければ null */
+export function patchBackupManifest(manifest: string): string | null {
+  const tags = [...manifest.matchAll(/<application\b[^>]*>/g)];
+  if (tags.length !== 1) return null;
+  const old = tags[0][0];
+  const cleaned = old.replace(/\s+android:(?:allowBackup|dataExtractionRules|fullBackupContent)="[^"]*"/g, "");
+  const next = cleaned.replace(/<application\b/, `<application\n        android:allowBackup="false"\n        android:dataExtractionRules="@xml/${BACKUP_RULES_NAME}"`);
+  return manifest.replace(old, next);
+}
+
+/** ★V246f (部F の 5): WebView の診断のデータ（利用者が OS の設定で許していると Google へ送られる）を止める Manifest の印 */
+export const METRICS_OPT_OUT_NAME = "android.webkit.WebView.MetricsOptOut";
+/** AndroidManifest.xml の <application> の中に `<meta-data android:name="android.webkit.WebView.MetricsOptOut" android:value="true"/>` を 1 つだけ置いた字を返す（純関数・2 回当てても同じ・<application> が 1 つでなければ null） */
+export function patchMetricsOptOut(manifest: string): string | null {
+  if ([...manifest.matchAll(/<application\b[^>]*>/g)].length !== 1 || !/<\/application>/.test(manifest)) return null;
+  const cleaned = manifest.replace(/\n?[ \t]*<meta-data\b[^>]*android:name="android\.webkit\.WebView\.MetricsOptOut"[^>]*\/>/g, "");
+  return cleaned.replace(/<\/application>/, `    <meta-data android:name="${METRICS_OPT_OUT_NAME}" android:value="true" />\n    </application>`);
+}
+
+// ---------------- ★V246 (M-5): アプリの中のギャラリー（Android）----------------
+/** MAGallery.kt（android-extra）の行き先の行と印の行（確かめ画面の印のビルドだけ書き換える。配る版はこの字のまま） */
+export const GALLERY_KT_ORIGIN_LINE = 'private const val ORIGIN = "https://gallery.memoanima.com"';
+export const GALLERY_KT_MARK_LINE = 'private const val DEV_MARK = ""';
+/** ★V246h: 「下調べを止める機能が無い」ふりの切り替えの行（確かめ画面の印のビルドだけ書き換える。配る版は空のまま） */
+export const GALLERY_KT_NOPROXY_LINE = 'private const val DEV_NO_PROXY = ""';
+export const GALLERY_DEV_NOPROXY = "ma-no-proxy";
+/** 本物のギャラリーの origin（約束 src/gallery/contract.json の origin と同じ。v246_smoke が見る）。確かめ画面の印のビルドはここへ向けない */
+export const GALLERY_REAL_ORIGIN = "https://gallery.memoanima.com";
+/** 確かめ画面の印のビルドだけが持つ印（配る版の dex・項目の名前・Manifest に入ってはいけない） */
+export const GALLERY_DEV_MARK = "ma-gallery-dev";
+export const GALLERY_DEV_NSC_NAME = "ma_gallery_dev_nsc";
+export const GALLERY_DEV_ROOT_NAME = "ma_gallery_dev_root";
+/** Manifest と Gradle に足す印（2 回当てない・外すときの目印） */
+export const GALLERY_MANIFEST_OPEN = "<!-- V246 gallery -->";
+export const GALLERY_MANIFEST_CLOSE = "<!-- /V246 gallery -->";
+export const GALLERY_BROWSER_DEP = 'implementation("androidx.browser:browser:1.8.0")';
+/** 確かめ画面の印のビルドが向けられる偽のギャラリーの origin の決め方（環境変数 MA_GALLERY_ORIGIN・無ければつながらない行き先）。https の origin だけ */
+export function galleryDevOrigin(env: NodeJS.ProcessEnv = process.env): string {
+  const o = (env.MA_GALLERY_ORIGIN ?? "").trim();
+  if (!o) return "https://localhost:1";
+  if (!/^https:\/\/[A-Za-z0-9.-]+(:\d{1,5})?$/.test(o)) {
+    console.error("MA_GALLERY_ORIGIN は https://ホスト名[:ポート] の形だけ");
+    process.exit(1);
+  }
+  // ★V246b: 確かめ画面の印のビルドを本物のギャラリー（約束の origin）へ向けられない（試しが本物へ頼みを出さないための止め）
+  // （独立のレビュー FIX-2）文字列の一致だけだと、ポート番号つき（:443）・末尾の点つきで通り抜けるので、URL にして host で比べる
+  const hostOf = (x: string): string => new URL(x).hostname.toLowerCase().replace(/\.+$/, "");
+  if (hostOf(o) === hostOf(GALLERY_REAL_ORIGIN)) {
+    console.error("MA_GALLERY_ORIGIN に本物のギャラリーの origin は使えない（確かめ画面の印のビルドは偽のギャラリーだけへ向ける）");
+    process.exit(1);
+  }
+  return o;
+}
+/** ★V246d: ギャラリーの入口を閉じた版の印（Google Play のクローズドテストに最初に上げる描くだけの版）。環境変数 MA_NO_GALLERY=1 のときだけ。
+ *  印があると MAGallery.kt の中身・ログインの戻りの intent-filter・Custom Tabs の依存を、できた物に入れない（何もしない MAGalleryStub.kt を MAGallery.kt として当てる）。
+ *  確かめ画面の印のビルド（--devcheck）とは一緒にしない（偽のギャラリーへ向ける道がギャラリーの中身だから） */
+export function noGalleryOn(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.MA_NO_GALLERY === "1";
+}
+/** 印の値が 1 以外（空・0・true など）で付いていたら止める（読み違えて印なしで配る版を作らない） */
+export function noGalleryEnvProblem(env: NodeJS.ProcessEnv = process.env): string | null {
+  const v = env.MA_NO_GALLERY;
+  if (v === undefined || v === "1") return null;
+  return `MA_NO_GALLERY は 1 だけ（「${v}」は受け付けない。付けない・1 のどちらか）`;
+}
+/** ギャラリーの Custom Tabs の依存の行を外した字（純関数） */
+export function removeGalleryGradle(gradle: string): string {
+  return gradle.replace(new RegExp(`\\n?[ \\t]*${GALLERY_BROWSER_DEP.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[ \\t]*`, "g"), "");
+}
+/** MAGallery.kt を gen/android へ当てる字にする（純関数）。dev が null＝配る版の字のまま・あれば行き先の行と印の行だけ書き換える。行が 1 つずつ無ければ null */
+export function galleryKotlin(src: string, devOrigin: string | null): string | null {
+  const count = (needle: string) => src.split(needle).length - 1;
+  if (count(GALLERY_KT_ORIGIN_LINE) !== 1 || count(GALLERY_KT_MARK_LINE) !== 1 || count(GALLERY_KT_NOPROXY_LINE) !== 1) return null;
+  if (devOrigin === null) return src;
+  return src.replace(GALLERY_KT_ORIGIN_LINE, `private const val ORIGIN = "${devOrigin}"`).replace(GALLERY_KT_MARK_LINE, `private const val DEV_MARK = "${GALLERY_DEV_MARK}"`).replace(GALLERY_KT_NOPROXY_LINE, `private const val DEV_NO_PROXY = "${GALLERY_DEV_NOPROXY}"`);
+}
+/** AndroidManifest.xml に、ギャラリーのログインの戻り（com.arcana.memoanima:/auth）を受ける intent-filter を足した字を返す（純関数）。
+ *  dev のときだけ <application> に networkSecurityConfig（偽のギャラリーの根の証明書を信じる設定）も足す。前に足したものは外してから足し直す。MainActivity が 1 つでなければ null */
+export function patchGalleryManifest(manifest: string, dev: boolean, none = false): string | null {
+  let m = manifest.replace(new RegExp(`\\n?[ \\t]*${GALLERY_MANIFEST_OPEN}[\\s\\S]*?${GALLERY_MANIFEST_CLOSE}[ \\t]*`, "g"), "");
+  m = m.replace(new RegExp(`\\s+android:networkSecurityConfig="@xml/${GALLERY_DEV_NSC_NAME}"`, "g"), "");
+  const acts = [...m.matchAll(/<activity\b[^>]*android:name="\.MainActivity"[^>]*>/g)];
+  if (acts.length !== 1) return null;
+  const close = m.indexOf("</activity>", acts[0].index ?? 0);
+  if (close < 0) return null;
+  if (none) return m; // ★V246d: ギャラリーの入口を閉じた版は、ログインの戻りの intent-filter も信頼の設定も足さない（前に足した物は上で外した）
+  const filter = [
+    `            ${GALLERY_MANIFEST_OPEN}`,
+    "            <intent-filter>",
+    '                <action android:name="android.intent.action.VIEW" />',
+    '                <category android:name="android.intent.category.DEFAULT" />',
+    '                <category android:name="android.intent.category.BROWSABLE" />',
+    '                <data android:scheme="com.arcana.memoanima" />',
+    "            </intent-filter>",
+    `            ${GALLERY_MANIFEST_CLOSE}`,
+  ].join("\n");
+  m = m.slice(0, close) + filter + "\n        " + m.slice(close);
+  if (dev) {
+    if (!/<application\b/.test(m)) return null;
+    m = m.replace(/<application\b/, `<application\n        android:networkSecurityConfig="@xml/${GALLERY_DEV_NSC_NAME}"`);
+  }
+  return m;
+}
+/** app/build.gradle.kts に Custom Tabs（androidx.browser）を足した字（純関数）。もう入っていれば同じ字・足す所（androidx.webkit の行）が無ければ null */
+export function patchGalleryGradle(gradle: string): string | null {
+  if (gradle.includes(GALLERY_BROWSER_DEP)) return gradle;
+  const m = /^([ \t]*)implementation\("androidx\.webkit:webkit:[^"]+"\)[ \t]*$/m.exec(gradle);
+  if (!m) return null;
+  return gradle.replace(m[0], `${m[0]}\n${m[1]}${GALLERY_BROWSER_DEP}`);
+}
+export const GALLERY_DEV_NSC_XML = `<?xml version="1.0" encoding="utf-8"?>
+<!-- V246: 確かめ画面の印のビルドだけ。偽のギャラリーの根の証明書を信じる（配る版には入らない） -->
+<network-security-config>
+  <base-config cleartextTrafficPermitted="false">
+    <trust-anchors>
+      <certificates src="system" />
+      <certificates src="@raw/${GALLERY_DEV_ROOT_NAME}" />
+    </trust-anchors>
+  </base-config>
+</network-security-config>
+`;
+/** できた APK・AAB の項目から、ギャラリーの足しの問題を拾う（純関数）。配る版: 偽の行き先の印・信じる根の証明書・その設定が無く、本物の origin が dex にある。印のビルド: 印が dex にある */
+export function galleryApkProblems(entries: { name: string; data: Buffer }[], dev: boolean): string[] {
+  const bad: string[] = [];
+  const dex = entries.filter((e) => /(^|\/)classes\d*\.dex$/.test(e.name));
+  const has = (needle: string) => dex.some((e) => e.data.includes(Buffer.from(needle, "utf8")));
+  if (dex.length === 0) bad.push("classes.dex が無い（ギャラリーの足しを見られない）");
+  if (!has("[V246 gallery]")) bad.push("MAGallery が入っていない（dex に [V246 gallery] が無い）");
+  if (!has("https://gallery.memoanima.com") && !dev) bad.push("本物のギャラリーの origin が dex に無い");
+  const names = entries.map((e) => e.name).join("\n");
+  const devNames = [GALLERY_DEV_ROOT_NAME, GALLERY_DEV_NSC_NAME].filter((n) => names.includes(n));
+  // ★V246b: 配る版の APK は res の道の名前が縮むことがあるので、項目の名前だけでは見落とす。resources.arsc と AndroidManifest.xml の中身
+  //  （文字列の表は UTF-8 と UTF-16LE のどちらもある）にも、偽の設定の名前と networkSecurityConfig の属性があってはならない
+  const inner = entries.filter((e) => e.name === "resources.arsc" || e.name === "AndroidManifest.xml" || /(^|\/)base\/(resources\.pb|manifest\/AndroidManifest\.xml)$/.test(e.name));
+  const hasInner = (needle: string) => inner.some((e) => e.data.includes(Buffer.from(needle, "utf8")) || e.data.includes(Buffer.from(needle, "utf16le")));
+  const innerHits = [GALLERY_DEV_ROOT_NAME, GALLERY_DEV_NSC_NAME, "networkSecurityConfig"].filter((n) => hasInner(n));
+  if (dev) {
+    if (!has(GALLERY_DEV_MARK)) bad.push("確かめ画面の印のビルドなのに、偽のギャラリーの印が dex に無い");
+  } else {
+    if (has(GALLERY_DEV_MARK)) bad.push(`配る版の dex に確かめ画面の印（${GALLERY_DEV_MARK}）がある（偽のギャラリーへ向ける道が入っている）`);
+    if (has(GALLERY_DEV_NOPROXY)) bad.push(`配る版の dex に「止める機能が無い」ふりの切り替え（${GALLERY_DEV_NOPROXY}）がある`);
+    if (devNames.length) bad.push(`配る版に偽のギャラリーの根の証明書・信頼の設定がある（${devNames.join("・")}）`);
+    if (innerHits.length) bad.push(`配る版の resources.arsc・AndroidManifest.xml の中に偽のギャラリーの設定の名前がある（${innerHits.join("・")}）`);
+    if (has("localhost:")) bad.push("配る版の dex に localhost: がある（偽の行き先）");
+  }
+  return bad;
+}
+
+/** ★V246d: ギャラリーの入口を閉じた版（MA_NO_GALLERY=1）の APK・AAB の項目から問題を拾う（純関数）。
+ *  dex に本物の MAGallery（記録の印 `[V246 gallery]`・内側のクラス `MAGallery$`・Custom Tabs `androidx/browser/customtabs/CustomTabsIntent`・偽の行き先の印）が無く、
+ *  何もしない部品（`Lcom/arcana/memoanima/MAGallery;`）はある。偽の設定の名前・根の証明書の項目も無い。
+ *  ★設定のプライバシーポリシーの URL（gallery.memoanima.com）は画面のファイル（dist-mobile）にあって dex には無い。URL の字だけでは赤にしない（dex の origin の字は本物の MAGallery の印として見る） */
+/** ★V246f (部D): 入口を閉じた版にも入ってよい、OS のブラウザで開く 3 つの URL（規約・プライバシーポリシー・外部送信。通信ではなくブラウザを開くだけ） */
+export const EXTERNAL_PAGE_URLS = ["https://gallery.memoanima.com/terms", "https://gallery.memoanima.com/privacy", "https://gallery.memoanima.com/gaibusoushin"];
+export function noGalleryApkProblems(entries: { name: string; data: Buffer }[]): string[] {
+  const bad: string[] = [];
+  const dex = entries.filter((e) => /(^|\/)classes\d*\.dex$/.test(e.name));
+  // この 3 つの URL だけは数えない（ほかの「https://gallery.memoanima.com」は今までどおり問題）
+  //（dex の文字列は NUL で終わる＝URL の続き（terms/../dl/… など）を許さないよう、NUL つきの完全一致だけを外す）
+  const stripAllowed = (b: Buffer): string => EXTERNAL_PAGE_URLS.reduce((s, u) => s.split(u + "\0").join(""), b.toString("latin1"));
+  const has = (needle: string) => dex.some((e) => (needle === GALLERY_REAL_ORIGIN ? stripAllowed(e.data).includes(needle) : e.data.includes(Buffer.from(needle, "utf8"))));
+  if (dex.length === 0) bad.push("classes.dex が無い（入口を閉じた版を見られない）");
+  for (const n of ["[V246 gallery]", "MAGallery$", "androidx/browser/customtabs/CustomTabsIntent", "https://gallery.memoanima.com", GALLERY_DEV_MARK, GALLERY_DEV_NOPROXY]) {
+    if (has(n)) bad.push(`入口を閉じた版の dex にギャラリーの部品の字がある（${n}）`);
+  }
+  if (dex.length > 0 && !has("Lcom/arcana/memoanima/MAGallery;")) bad.push("何もしない MAGallery の部品が dex に無い（MainActivity が呼ぶ名前が足りない）");
+  const names = entries.map((e) => e.name).join("\n");
+  const devNames = [GALLERY_DEV_ROOT_NAME, GALLERY_DEV_NSC_NAME].filter((n) => names.includes(n));
+  if (devNames.length) bad.push(`偽のギャラリーの根の証明書・信頼の設定がある（${devNames.join("・")}）`);
+  // ★V246d（独立のレビュー F3）: 印なしの走査（galleryApkProblems）と同じ見張りも足す＝res の道の名前が縮んでも、resources.arsc・AndroidManifest.xml の中身（UTF-8・UTF-16LE）に偽の設定の名前・networkSecurityConfig が無いこと・dex に偽の行き先（localhost:）が無いこと
+  const inner = entries.filter((e) => e.name === "resources.arsc" || e.name === "AndroidManifest.xml" || /(^|\/)base\/(resources\.pb|manifest\/AndroidManifest\.xml)$/.test(e.name));
+  const hasInner = (needle: string) => inner.some((e) => e.data.includes(Buffer.from(needle, "utf8")) || e.data.includes(Buffer.from(needle, "utf16le")));
+  const innerHits = [GALLERY_DEV_ROOT_NAME, GALLERY_DEV_NSC_NAME, "networkSecurityConfig"].filter((n) => hasInner(n));
+  if (innerHits.length) bad.push(`入口を閉じた版の resources.arsc・AndroidManifest.xml の中に偽のギャラリーの設定の名前がある（${innerHits.join("・")}）`);
+  if (has("localhost:")) bad.push("入口を閉じた版の dex に localhost: がある（偽の行き先）");
+  return bad;
+}
+/** ★V246f（独立のレビュー）: Rust（JNI）からだけ呼ぶ MainActivity の口。Kotlin の側に呼ぶ所が無いので、@Keep が無いと release（R8）で消え、
+ *  呼んだ所でアプリごと落ちる（V229 の ioShare・V246f の openExternal） */
+export const JNI_CALLED_METHODS = ["ioShare", "ioSave", "ioPick", "openExternal"];
+/** できた APK・AAB の dex に、JNI から呼ぶ口の名前と、OS のブラウザで開く 3 つの URL が残っているか（純関数）。dex の文字列は「長さ・字・NUL」で、丸ごと一致だけを数える */
+export function jniDexProblems(entries: { name: string; data: Buffer }[]): string[] {
+  const dex = entries.filter((e) => /(^|\/)classes\d*\.dex$/.test(e.name));
+  if (dex.length === 0) return ["classes.dex が無い（JNI から呼ぶ口を見られない）"];
+  const has = (s: string) => dex.some((e) => e.data.includes(Buffer.concat([Buffer.from([s.length]), Buffer.from(s, "utf8"), Buffer.from([0])])));
+  return [
+    ...JNI_CALLED_METHODS.filter((n) => !has(n)).map((n) => `JNI から呼ぶ口 ${n} が dex に無い（R8 で消えた＝@Keep が要る）`),
+    ...EXTERNAL_PAGE_URLS.filter((u) => !has(u)).map((u) => `OS のブラウザで開く URL が dex に無い（${u}）`),
+  ];
+}
+/** ★V246d: aapt2 の xmltree に、ログインの戻りの intent-filter（`android:scheme` が com.arcana.memoanima）があるか（純関数）。入口を閉じた版には無いこと */
+export function xmlHasAuthScheme(xmltree: string): boolean {
+  return /android:scheme\([^)]*\)="com\.arcana\.memoanima"/.test(xmltree);
+}
+
+// ---------------- ★V249a: アプリ内課金（Google Play Billing）----------------
+/** ★V249a: 課金ありの版の印。環境変数 MA_IAP=1 のときだけ（既定は課金なし＝今まで出していた物と同じ・Play Billing の部品も許しも入らない） */
+export function iapOn(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.MA_IAP === "1";
+}
+/** 値が 1 以外・入口を閉じた版（MA_NO_GALLERY）と一緒は止める（課金はギャラリーの中の橋） */
+export function iapEnvProblem(env: NodeJS.ProcessEnv = process.env): string | null {
+  const v = env.MA_IAP;
+  if (v === undefined) return null;
+  if (v !== "1") return `MA_IAP は 1 だけ（「${v}」は受け付けない。付けない・1 のどちらか）`;
+  if (env.MA_NO_GALLERY !== undefined) return "MA_IAP と MA_NO_GALLERY は一緒にしない（課金はギャラリーの中の橋。入口を閉じた版には入れない）";
+  return null;
+}
+/** 課金の形: none＝課金なし・play＝本物の Play Billing・fake＝偽の店（確かめ画面の印のビルド。本物の部品は 1 つも入らない） */
+export type IapForm = "none" | "play" | "fake";
+export function iapForm(iap: boolean, devcheck: boolean): IapForm {
+  return !iap ? "none" : devcheck ? "fake" : "play";
+}
+/** android-extra の課金の字（gen/android は作り直さない限り残るので、要らない物は必ず消す） */
+export const IAP_KT_FILES = ["MAIap.kt", "MAIapCore.kt", "MAIapNone.kt", "MAStorePlay.kt", "MAStoreFake.kt"];
+export function iapKtWanted(noGallery: boolean, form: IapForm): string[] {
+  if (noGallery) return []; // 何もしない MAGallery（MAGalleryStub.kt）は課金の口を呼ばない
+  if (form === "none") return ["MAIapNone.kt"];
+  return ["MAIapCore.kt", "MAIap.kt", form === "play" ? "MAStorePlay.kt" : "MAStoreFake.kt"];
+}
+/** ★V249a: Play Billing Library の版（2026-12-25 に公式の文書で確かめた最新の安定版。新しいアプリと更新は 8 以上が要る） */
+export const IAP_BILLING_VERSION = "9.2.1";
+export const IAP_BILLING_DEP = `implementation("com.android.billingclient:billing:${IAP_BILLING_VERSION}")`;
+/** Play Billing の依存の行を足す・外す（純関数）。on なのに webkit の行が無ければ null */
+export function patchIapGradle(gradle: string, on: boolean): string | null {
+  const stripped = gradle.replace(/\n?[ \t]*implementation\("com\.android\.billingclient:billing[^"]*"\)[ \t]*/g, "");
+  if (!on) return stripped;
+  const m = /([ \t]*)implementation\("androidx\.webkit:webkit:[^"]*"\)/.exec(stripped);
+  if (!m) return null;
+  return stripped.replace(m[0], `${m[0]}\n${m[1]}${IAP_BILLING_DEP}`);
+}
+export const IAP_PERMISSION = "com.android.vending.BILLING";
+export const IAP_PROXY_ACTIVITY = "com.android.billingclient.api.ProxyBillingActivity";
+/** dex の字（R8 でも残る）: 本物の部品がつなぐ先の名前・部品の置き場・こちらの課金の記録・偽の店の端末の姿のファイル名 */
+export const IAP_DEX_PLAY = ["InAppBillingService", "com/android/billingclient"];
+export const IAP_DEX_OURS = "[V249 iap]";
+export const IAP_DEX_FAKE = "ma-fake-play";
+/** できた APK・AAB の課金の足しの問題（純関数）。取り違え（課金なしのつもりで入っている・本物と偽物が入れ替わっている）を止める */
+export function iapApkProblems(entries: { name: string; data: Buffer }[], xmltree: string, permissions: readonly string[], form: IapForm): string[] {
+  const dex = entries.filter((e) => /(^|\/)classes\d*\.dex$/.test(e.name));
+  if (dex.length === 0) return ["classes.dex が無い（課金の足しを見られない）"];
+  const has = (needle: string) => dex.some((e) => e.data.includes(Buffer.from(needle, "utf8")));
+  const real = [
+    ...(permissions.includes(IAP_PERMISSION) ? [`許し ${IAP_PERMISSION}`] : []),
+    ...(xmltree.includes(IAP_PROXY_ACTIVITY) ? ["Manifest の ProxyBillingActivity"] : []),
+    ...IAP_DEX_PLAY.filter(has).map((n) => `dex の ${n}`),
+  ];
+  const bad: string[] = [];
+  if (form === "none") {
+    if (real.length) bad.push(`課金なしの版に Play Billing の部品がある（${real.join("・")}）`);
+    if (has(IAP_DEX_OURS)) bad.push("課金なしの版の dex に課金の字（[V249 iap]）がある");
+    if (has(IAP_DEX_FAKE)) bad.push("課金なしの版の dex に偽の店（ma-fake-play）がある");
+  } else if (form === "play") {
+    if (!permissions.includes(IAP_PERMISSION)) bad.push(`課金ありの版に許し ${IAP_PERMISSION} が無い`);
+    if (!xmltree.includes(IAP_PROXY_ACTIVITY)) bad.push("課金ありの版の Manifest に ProxyBillingActivity が無い");
+    if (!has(IAP_DEX_PLAY[0])) bad.push(`課金ありの版の dex に Play Billing の部品が無い（${IAP_DEX_PLAY[0]}）`);
+    if (!has(IAP_DEX_OURS)) bad.push("課金ありの版の dex に課金の字（[V249 iap]）が無い");
+    if (has(IAP_DEX_FAKE)) bad.push("配る版の dex に偽の店（ma-fake-play）がある");
+  } else {
+    if (real.length) bad.push(`確かめ画面の印のビルドに本物の Play Billing の部品がある（${real.join("・")}）`);
+    if (!has(IAP_DEX_FAKE)) bad.push("確かめ画面の印のビルドなのに偽の店（ma-fake-play）が dex に無い");
+    if (!has(IAP_DEX_OURS)) bad.push("確かめ画面の印のビルドの dex に課金の字（[V249 iap]）が無い");
+  }
+  return bad;
+}
+
 /** ★V224 (A-3): gen/android の MainActivity に android-extra の configChanges を当てる（当たっていれば何もしない）。当てられなければ止める */
-export function androidApplyExtra(gen = path.join(root, "src-tauri", "gen", "android")): "applied" | "already" {
+export function androidApplyExtra(gen = path.join(root, "src-tauri", "gen", "android"), galleryDev: { origin: string; rootPem: string | null } | null = null): "applied" | "already" {
   const ktPath = path.join(gen, "app", "src", "main", "java", "com", "arcana", "memoanima", "MainActivity.kt");
   const kt = readFileSync(ktPath, "utf8");
   const ktNext = patchMainActivity(kt, readFileSync(path.join(root, "src-tauri", "android-extra", "MainActivity.kt"), "utf8"));
@@ -683,9 +1187,189 @@ export function androidApplyExtra(gen = path.join(root, "src-tauri", "gen", "and
     console.error("gen/android の AndroidManifest.xml に MainActivity の configChanges が見つからない（ひな形が変わった？ android-extra を当てられない）");
     process.exit(1);
   }
-  if (after === before && ktNext === kt) return "already";
-  if (after !== before) writeFileSync(f, after);
+  // ★V246 (M-5): アプリの中のギャラリー（MAGallery.kt・ログインの戻りの intent-filter・Custom Tabs の依存）。確かめ画面の印のビルドだけ、
+  //  偽のギャラリーの origin・根の証明書・信頼の設定を足す。配る版は前に足した偽の物を必ず外す（gen/android は作り直さない限り残るため）
+  const noGallery = noGalleryOn();
+  const galleryAfter = patchGalleryManifest(after, galleryDev !== null && !noGallery, noGallery);
+  if (galleryAfter === null) {
+    console.error("gen/android の AndroidManifest.xml に MainActivity が 1 つだけ見つからない（ギャラリーのログインの戻りを足せない）");
+    process.exit(1);
+  }
+  // ★V246c (D-M1-9): クラウドのバックアップに入れない（allowBackup="false"＋dataExtractionRules）。確かめ画面の印のビルドも配る版も同じ
+  const backupAfter0 = patchBackupManifest(galleryAfter);
+  // ★V246f (部F の 5): WebView の診断のデータを止める（利用者が OS の設定で許していても Google へ送らない）
+  const backupAfter = backupAfter0 === null ? null : patchMetricsOptOut(backupAfter0);
+  if (backupAfter === null) {
+    console.error("gen/android の AndroidManifest.xml に <application> が 1 つだけ見つからない（クラウドのバックアップを外せない）");
+    process.exit(1);
+  }
+  let changed = false;
+  const backupXml = path.join(gen, "app", "src", "main", "res", "xml", `${BACKUP_RULES_NAME}.xml`);
+  if (!existsSync(backupXml) || readFileSync(backupXml, "utf8") !== BACKUP_RULES_XML) {
+    mkdirSync(path.dirname(backupXml), { recursive: true });
+    writeFileSync(backupXml, BACKUP_RULES_XML);
+    changed = true;
+  }
+  const galleryKtSrc = noGallery
+    ? readFileSync(path.join(root, "src-tauri", "android-extra", "MAGalleryStub.kt"), "utf8") // ★V246d: 入口を閉じた版は何もしない部品
+    : galleryKotlin(readFileSync(path.join(root, "src-tauri", "android-extra", "MAGallery.kt"), "utf8"), galleryDev ? galleryDev.origin : null);
+  if (galleryKtSrc === null) {
+    console.error("android-extra の MAGallery.kt の行き先の行・印の行が決めた形でない");
+    process.exit(1);
+  }
+  const galleryKtPath = path.join(path.dirname(ktPath), "MAGallery.kt");
+  if (!existsSync(galleryKtPath) || readFileSync(galleryKtPath, "utf8") !== galleryKtSrc) {
+    writeFileSync(galleryKtPath, galleryKtSrc);
+    changed = true;
+  }
+  // ★V249a: 課金の字（形ごとに 1 組。要らない物は消す）と Play Billing の依存（本物の形だけ）
+  const iap = noGallery ? "none" : iapForm(iapOn(), galleryDev !== null);
+  const wanted = iapKtWanted(noGallery, iap);
+  for (const name of IAP_KT_FILES) {
+    const dst = path.join(path.dirname(ktPath), name);
+    if (!wanted.includes(name)) {
+      if (existsSync(dst)) {
+        rmSync(dst);
+        changed = true;
+      }
+      continue;
+    }
+    const src = readFileSync(path.join(root, "src-tauri", "android-extra", name), "utf8");
+    if (!existsSync(dst) || readFileSync(dst, "utf8") !== src) {
+      writeFileSync(dst, src);
+      changed = true;
+    }
+  }
+  const gradlePath = path.join(gen, "app", "build.gradle.kts");
+  const gradleBefore = readFileSync(gradlePath, "utf8");
+  const galleryGradle = noGallery ? removeGalleryGradle(gradleBefore) : patchGalleryGradle(gradleBefore);
+  const gradleAfter = galleryGradle === null ? null : patchIapGradle(galleryGradle, iap === "play");
+  if (gradleAfter === null) {
+    console.error("gen/android の app/build.gradle.kts に androidx.webkit の行が無い（Custom Tabs の依存を足せない）");
+    process.exit(1);
+  }
+  if (gradleAfter !== gradleBefore) {
+    writeFileSync(gradlePath, gradleAfter);
+    changed = true;
+  }
+  const resDir = path.join(gen, "app", "src", "main", "res");
+  const nscPath = path.join(resDir, "xml", `${GALLERY_DEV_NSC_NAME}.xml`);
+  const rootPath = path.join(resDir, "raw", `${GALLERY_DEV_ROOT_NAME}.pem`);
+  if (galleryDev && !noGallery) {
+    mkdirSync(path.dirname(nscPath), { recursive: true });
+    if (!existsSync(nscPath) || readFileSync(nscPath, "utf8") !== GALLERY_DEV_NSC_XML) {
+      writeFileSync(nscPath, GALLERY_DEV_NSC_XML);
+      changed = true;
+    }
+    mkdirSync(path.dirname(rootPath), { recursive: true });
+    const pem = galleryDev.rootPem && existsSync(galleryDev.rootPem) ? readFileSync(galleryDev.rootPem, "utf8") : null;
+    if (pem !== null && (!existsSync(rootPath) || readFileSync(rootPath, "utf8") !== pem)) {
+      writeFileSync(rootPath, pem);
+      changed = true;
+    }
+    // 根の証明書が無い印のビルドでも、設定が @raw を指すので空の証明書を置く（組み立てが止まらないように・何も信じない）
+    if (pem === null && !existsSync(rootPath)) {
+      writeFileSync(rootPath, "");
+      changed = true;
+    }
+  } else {
+    for (const x of [nscPath, rootPath]) {
+      if (existsSync(x)) {
+        rmSync(x);
+        changed = true;
+      }
+    }
+  }
+  if (backupAfter === before && ktNext === kt && !changed) return "already";
+  if (backupAfter !== before) writeFileSync(f, backupAfter);
   return "applied";
+}
+
+/** ★V244t (A-232): 録音の許し（RECORD_AUDIO・MODIFY_AUDIO_SETTINGS）を **試しのビルドだけ**に足す道。
+ *  MA_REC_TEST_PERMS=1 … 確かめ画面の印のビルド（android --devcheck）で、作業用の別の写し（git worktree）のときだけ読む。
+ *  識別子 com.arcana.memoanima.v244ttest・名前「MA録音試し(A)」に替え（作者の端末の「メモアニマ」と並べて入れられる）、Manifest に 2 つの許しを足す。
+ *  印なし（配る版）・android-aab は、この環境変数があっても・gen/android にこの足しが残っていても・できた APK／AAB に録音の許しがあっても断る。
+ *  製品に録音の許しを入れるのはモバイルの画面の回で、その回にこの見張りを外す。 */
+export const REC_ANDROID_PERMS = ["android.permission.RECORD_AUDIO", "android.permission.MODIFY_AUDIO_SETTINGS"] as const;
+export const REC_ANDROID_MARK = "MA-REC-TEST(V244t)";
+export const REC_ANDROID_TEST_ID = "com.arcana.memoanima.v244ttest";
+export const REC_ANDROID_TEST_NAME = "MA\u9332\u97f3\u8a66\u3057(A)";
+export function recAndroidOptions(env: NodeJS.ProcessEnv, devcheck: boolean): { perms: boolean; refused: boolean } {
+  const on = env.MA_REC_TEST_PERMS === "1";
+  return { perms: devcheck && on, refused: !devcheck && on };
+}
+/** Manifest に試しの許しを足した字（純関数）。もう足してあれば同じ字・manifest の開きタグが無ければ null */
+export function patchRecPermsManifest(manifest: string): string | null {
+  if (manifest.includes(REC_ANDROID_MARK)) return manifest;
+  const m = /<manifest\b[^>]*>/.exec(manifest);
+  if (!m) return null;
+  const lines = [`    <!-- ${REC_ANDROID_MARK} -->`, ...REC_ANDROID_PERMS.map((p) => `    <uses-permission android:name="${p}" />`)].join("\n");
+  const at = (m.index ?? 0) + m[0].length;
+  return `${manifest.slice(0, at)}\n${lines}${manifest.slice(at)}`;
+}
+/** gen/android の Manifest・build.gradle.kts・strings.xml に試しの足しが残っているか（印なしのビルドが始める前に見る）。問題の文を返す */
+export function recAndroidLeftover(manifest: string, gradle: string, strings: string): string[] {
+  const bad: string[] = [];
+  if (manifest.includes(REC_ANDROID_MARK)) bad.push("AndroidManifest.xml に録音の許しの試しの足しが残っている");
+  for (const p of REC_ANDROID_PERMS) if (manifest.includes(p)) bad.push(`AndroidManifest.xml に ${p} がある`);
+  if (gradle.includes(REC_ANDROID_TEST_ID)) bad.push("build.gradle.kts の applicationId が試しの識別子のまま");
+  if (strings.includes(REC_ANDROID_TEST_NAME)) bad.push("strings.xml の app_name が試しの名前のまま");
+  return bad;
+}
+/** 試しの識別子と名前に替えた build.gradle.kts と strings.xml の字（純関数）。当たらなければ null */
+export function applyRecAndroidTestId(gradle: string, strings: string): { gradle: string; strings: string } | null {
+  const g = gradle.replace(/applicationId = "[^"]*"/, `applicationId = "${REC_ANDROID_TEST_ID}"`);
+  const s = strings.replace(/(<string name="app_name">)[^<]*(<\/string>)/, `$1"${REC_ANDROID_TEST_NAME}"$2`);
+  if (g === gradle && !gradle.includes(REC_ANDROID_TEST_ID)) return null;
+  if (!/<string name="app_name">/.test(strings)) return null;
+  return { gradle: g, strings: s };
+}
+/** できた APK／AAB の Manifest の許しが決まりどおりか。allowed=false（配る版）は 2 つとも無いこと・true（試し）は 2 つとも有ること */
+export function recPermProblems(permissions: readonly string[], allowed: boolean): string[] {
+  const bad: string[] = [];
+  for (const p of REC_ANDROID_PERMS) {
+    const has = permissions.includes(p);
+    if (!allowed && has) bad.push(`Manifest に ${p} がある（録音の許しは試しのビルドだけ。製品に入れるのはモバイルの画面の回＝配る版に入れない）`);
+    if (allowed && !has) bad.push(`Manifest に ${p} が無い（試しのビルドなのに足されていない）`);
+  }
+  return bad;
+}
+/** 作業用の別の写し（git worktree＝.git がファイル）か */
+function isWorktree(): boolean {
+  try {
+    return statSync(path.join(root, ".git")).isFile();
+  } catch {
+    return false;
+  }
+}
+/** 試しの許しと試しの識別子を gen/android に当てる（作業用の別の写しだけ）。印なしのビルドは残りを見て止める */
+function androidRecPrepare(gen: string, perms: boolean): void {
+  const mf = path.join(gen, "app", "src", "main", "AndroidManifest.xml");
+  const gr = path.join(gen, "app", "build.gradle.kts");
+  const st = path.join(gen, "app", "src", "main", "res", "values", "strings.xml");
+  if (!perms) {
+    const left = recAndroidLeftover(readFileSync(mf, "utf8"), readFileSync(gr, "utf8"), readFileSync(st, "utf8"));
+    if (left.length) {
+      for (const l of left) console.error(`  ✗ ${l}`);
+      console.error("前の確かめ用ビルド（MA_REC_TEST_PERMS）が残した足し＝配る版に入るので始めない。この写し（作業用の別の写し）の src-tauri/gen/android を作り直す（android-init）");
+      process.exit(1);
+    }
+    return;
+  }
+  if (!isWorktree()) {
+    console.error("MA_REC_TEST_PERMS は作業用の別の写し（git worktree）でだけ使える（本物の作業場の gen/android を汚さない）");
+    process.exit(1);
+  }
+  const ids = applyRecAndroidTestId(readFileSync(gr, "utf8"), readFileSync(st, "utf8"));
+  const mfNext = patchRecPermsManifest(readFileSync(mf, "utf8"));
+  if (!ids || mfNext === null) {
+    console.error("gen/android が想定の形でない（試しの識別子と許しを当てられない）");
+    process.exit(1);
+  }
+  writeFileSync(gr, ids.gradle);
+  writeFileSync(st, ids.strings);
+  writeFileSync(mf, mfNext);
+  console.log(`試し用の識別子 ${REC_ANDROID_TEST_ID}・名前「${REC_ANDROID_TEST_NAME}」・録音の許し 2 つ（作業用の別の写しの gen/android）`);
 }
 
 /** ★Tauri の CLI（cargo-mobile2 0.22.5）が CARGO_TARGET_<triple>_RUSTFLAGS で渡す Android のリンクの指定（CLI 2.12.4 の実行ファイルの中の字で
@@ -767,7 +1451,7 @@ function runAndroid(cmd: string, a: string[], env: NodeJS.ProcessEnv, cwd = root
 
 /** ★`tauri android init` のあとで台本が直す所（gen/android はコミットしないので、毎回ここで同じものにする）。
  *  アイコン（src-tauri/icons/android のメモアニマの絵で、ひな形の Tauri のロゴを上書き）。それ以外のひな形の値は変えない
- *  （targetSdk 37・launchMode singleTask・allowBackup はひな形のまま＝確かめるだけ） */
+ *  （targetSdk 37・launchMode singleTask・allowBackup は V246c から "false"＝クラウドのバックアップに入れない） */
 export function androidPostInit(gen = path.join(root, "src-tauri", "gen", "android")): string[] {
   const res = path.join(gen, "app", "src", "main", "res");
   const src = path.join(root, "src-tauri", "icons", "android");
@@ -789,7 +1473,7 @@ export function androidPostInit(gen = path.join(root, "src-tauri", "gen", "andro
   return done;
 }
 
-/** ひな形の値を読む（app/build.gradle.kts の targetSdk・compileSdk・minSdk と AndroidManifest.xml の launchMode・allowBackup・権限） */
+/** ひな形の値を読む（app/build.gradle.kts の targetSdk・compileSdk・minSdk と AndroidManifest.xml の launchMode・allowBackup・権限）。★V246c: allowBackup は組み立てが当てた "false" */
 export function androidTemplateFacts(gen = path.join(root, "src-tauri", "gen", "android")): Record<string, string | null> {
   const gradle = readFileSync(path.join(gen, "app", "build.gradle.kts"), "utf8");
   const manifest = readFileSync(path.join(gen, "app", "src", "main", "AndroidManifest.xml"), "utf8");
@@ -827,6 +1511,10 @@ export interface ApkManifest {
   launchMode: number | null;
   permissions: string[];
   allowBackup: string | null;
+  /** ★V246f: WebView の診断のデータを止める印（MetricsOptOut）があるか */
+  metricsOptOut?: boolean;
+  /** ★V246c: <application> の android:dataExtractionRules（参照の値・無ければ null） */
+  dataExtractionRules: string | null;
   nativeCode: string[];
   /** V224 (A-3): MainActivity の android:configChanges の数（読めなければ null） */
   configChanges: number | null;
@@ -844,7 +1532,10 @@ export function parseApkManifest(badging: string, xmltree: string): ApkManifest 
   // 属性の頭は aapt2 の版で `android:` か名前空間の URL（36.0.0 は URL）
   const ns = "A: (?:android|http://schemas\\.android\\.com/apk/res/android):";
   const lm = act >= 0 ? new RegExp(`${ns}launchMode\\([^)]*\\)=(\\d+)`).exec(xmltree.slice(act)) : null;
-  const ab = new RegExp(`${ns}allowBackup\\([^)]*\\)=(?:\\(type 0x12\\))?0x(\\w+)`).exec(xmltree);
+  // aapt2 の版で真偽の値は `=false`・`=true` か `=(type 0x12)0x0`／`0xffffffff` で出る（36.0.0 は false・true）
+  const ab = new RegExp(`${ns}allowBackup\\([^)]*\\)=(?:\\(type 0x12\\))?(false|true|0x\\w+)`).exec(xmltree);
+  // 参照の値は APK では `@0x7f130006`・AAB（proto）では `@xml/ma_backup_rules` で出る
+  const der = new RegExp(`${ns}dataExtractionRules\\([^)]*\\)=(?:\\(type 0x1\\))?(@\\S+)`).exec(xmltree);
   const cc = act >= 0 ? new RegExp(`${ns}configChanges\\([^)]*\\)=(?:\\(type 0x11\\))?0x([0-9a-fA-F]+)`).exec(xmltree.slice(act)) : null;
   return {
     packageName: pk?.[1] ?? null,
@@ -854,21 +1545,39 @@ export function parseApkManifest(badging: string, xmltree: string): ApkManifest 
     targetSdk: num(/^targetSdkVersion:'(\d+)'/m),
     launchMode: lm ? Number(lm[1]) : null,
     permissions: [...badging.matchAll(/^uses-permission: name='([^']+)'/gm)].map((m) => m[1]),
-    allowBackup: ab ? (/^0+$/.test(ab[1]) ? "false" : "true") : null,
+    allowBackup: ab ? (ab[1] === "false" || /^0x0+$/.test(ab[1]) ? "false" : "true") : null,
+    // ★V246f: meta-data の名前のあとに value が true（aapt2 は true か 0xffffffff）
+    metricsOptOut: /android\.webkit\.WebView\.MetricsOptOut"[\s\S]{0,300}?value\([^)]*\)=(?:\(type 0x12\))?(true|0xffffffff|0x1)\b/.test(xmltree),
+    dataExtractionRules: der ? der[1] : null,
     nativeCode: (/^native-code: (.*)$/m.exec(badging)?.[1] ?? "").split(/\s+/).map((x) => x.replace(/'/g, "")).filter(Boolean),
     configChanges: cc ? parseInt(cc[1], 16) : null,
   };
 }
 
+/** ★V246c（独立のレビュー FIX-3）: 参照（`@0x7f130006`）を、`aapt2 dump resources` の `resource 0x7f130006 xml/ma_backup_rules` の行で名前（`@xml/ma_backup_rules`）にする（純関数）。
+ *  もう名前の形（`@xml/…`）ならそのまま・読めなければそのまま返す（確かめが「指す先が違う」で止める） */
+export function resolveResourceRef(raw: string | null, resourcesDump: string): string | null {
+  if (raw === null) return null;
+  const m = /^@0x([0-9a-fA-F]+)$/.exec(raw);
+  if (!m) return raw;
+  const line = new RegExp(`^\\s*resource 0x${m[1]} (\\S+)\\s*$`, "im").exec(resourcesDump);
+  return line ? `@${line[1]}` : raw;
+}
+
 /** Manifest の値を確かめる（package・版・versionCode・最小と対象の API・1 つの作業・x86_64 と arm64 が入っているか） */
-export function checkApkManifest(m: ApkManifest, versionCode: string, version: string, minSdk = ANDROID_EXPECT.minSdk): string[] {
+export function checkApkManifest(m: ApkManifest, versionCode: string, version: string, minSdk = ANDROID_EXPECT.minSdk, pkg: string = ANDROID_EXPECT.packageName): string[] {
   const bad: string[] = [];
-  if (m.packageName !== ANDROID_EXPECT.packageName) bad.push(`package が ${m.packageName}（期待 ${ANDROID_EXPECT.packageName}）`);
+  if (m.packageName !== pkg) bad.push(`package が ${m.packageName}（期待 ${pkg}）`);
   if (m.versionName !== version) bad.push(`versionName が ${m.versionName}（期待 ${version}）`);
   if (m.versionCode !== versionCode) bad.push(`versionCode が ${m.versionCode}（期待 ${versionCode}）`);
   if (m.minSdk !== minSdk) bad.push(`minSdk が ${m.minSdk}（期待 ${minSdk}）`);
   if (m.targetSdk === null || m.targetSdk < ANDROID_EXPECT.targetSdkAtLeast) bad.push(`targetSdk が ${m.targetSdk}（期待 ${ANDROID_EXPECT.targetSdkAtLeast} 以上）`);
   if (m.launchMode !== ANDROID_EXPECT.launchMode) bad.push(`launchMode が ${m.launchMode}（期待 ${ANDROID_EXPECT.launchMode}＝singleTask）`);
+  // ★V246c (D-M1-9): クラウドのバックアップに入れない（allowBackup が false で dataExtractionRules がある）
+  if (m.allowBackup !== "false") bad.push(`allowBackup が ${m.allowBackup}（期待 false＝クラウドのバックアップに入れない・D-M1-9）`);
+  if (m.dataExtractionRules === null) bad.push("dataExtractionRules が無い（Android 12 以上のクラウドのバックアップと引っ越しの規則・D-M1-9）");
+  else if (m.dataExtractionRules !== `@xml/${BACKUP_RULES_NAME}`) bad.push(`dataExtractionRules が ${m.dataExtractionRules}（期待 @xml/${BACKUP_RULES_NAME}＝全部の置き場を外す規則・名前に直せなければ指す先が違うか読めない）`);
+  if (m.metricsOptOut !== true) bad.push("WebView の診断のデータを止める印（android.webkit.WebView.MetricsOptOut＝true）が Manifest に無い（部F の 5）");
   if (!m.nativeCode.includes("x86_64")) bad.push(`native-code に x86_64 が無い（${m.nativeCode.join(" ")}）`);
   if (!m.nativeCode.includes("arm64-v8a")) bad.push(`native-code に arm64-v8a が無い（${m.nativeCode.join(" ")}）`);
   // V224 (A-3): ひな形の 8 つが残っている・画面の密度と文字の大きさは入れない（入れると WebView が組み直さず、ANR が出た）
@@ -921,6 +1630,34 @@ function buildTool(t: AndroidTools, n: string): string {
 }
 
 function buildAndroid(versionCode: string, devcheck: boolean, debug: boolean): void {
+  // ★V246d: ギャラリーの入口を閉じた版の印。確かめ画面の印のビルドとは一緒にしない・値が 1 以外なら止める
+  const ngp = noGalleryEnvProblem();
+  if (ngp) {
+    console.error(ngp);
+    process.exit(1);
+  }
+  if (noGalleryOn()) console.log("★★ MA_NO_GALLERY=1: ギャラリーの入口を閉じた版を作る（できた物の名前に -nogallery が付く）。普通の版を作るなら環境変数を外す");
+  // ★V249a: 課金ありの版の印（値は 1 だけ・入口を閉じた版とは一緒にしない）
+  const iapProblem = iapEnvProblem();
+  if (iapProblem) {
+    console.error(iapProblem);
+    process.exit(1);
+  }
+  if (iapOn()) console.log(`★★ MA_IAP=1: 課金ありの版を作る（${devcheck ? "確かめ画面の印のビルドは偽の店。本物の Play Billing は入らない" : `Play Billing ${IAP_BILLING_VERSION}`}・できた物の名前に -iap が付く）`);
+  if (noGalleryOn() && devcheck) {
+    console.error("MA_NO_GALLERY は確かめ画面の印のビルド（--devcheck）と一緒にしない（偽のギャラリーへ向ける道はギャラリーの中身にある）");
+    process.exit(1);
+  }
+  // ★V244t: 録音の許しの試しは確かめ画面の印のビルドだけ（印なしでは環境変数があっても断る）
+  const rec = recAndroidOptions(process.env, devcheck);
+  if (rec.refused) {
+    console.error("MA_REC_TEST_PERMS は確かめ画面の印のビルド（--devcheck）だけ（配る版に録音の許しを入れない）");
+    process.exit(1);
+  }
+  if (rec.perms && !isWorktree()) {
+    console.error("MA_REC_TEST_PERMS は作業用の別の写し（git worktree）でだけ使える（本物の作業場の gen/android を汚さない）");
+    process.exit(1);
+  }
   const t = androidTools();
   describeTools(t);
   const gen = path.join(root, "src-tauri", "gen", "android");
@@ -931,8 +1668,11 @@ function buildAndroid(versionCode: string, devcheck: boolean, debug: boolean): v
   const icons = androidPostInit(gen);
   console.log(`アイコン: src-tauri/icons/android の ${icons.length} 個を res/ に入れた`);
   // ★V224 (A-3): 今ある gen/android にも当てる（当たっていなければ当てる・当てられなければ止める）
-  console.log(`android-extra（configChanges・MainActivity）: ${androidApplyExtra(gen)}`);
-  const env: NodeJS.ProcessEnv = { ...t.env, CARGO_ENCODED_RUSTFLAGS: androidRustflags() };
+  // ★V246: 確かめ画面の印のビルドだけ、ギャラリーの行き先を偽のギャラリーへ向けられる（MA_GALLERY_ORIGIN・根の証明書は MA_GALLERY_ROOT）。配る版には入れない（前の物も外す）
+  const galleryDev = devcheck ? { origin: galleryDevOrigin(), rootPem: process.env.MA_GALLERY_ROOT ?? null } : null;
+  console.log(`android-extra（configChanges・MainActivity・ギャラリー${galleryDev ? "・確かめ画面の印: 偽のギャラリーへ向ける" : ""}）: ${androidApplyExtra(gen, galleryDev)}`);
+  androidRecPrepare(gen, rec.perms); // ★V244t: 印なしは残りを見て止める・印ありは試しの識別子と許しを当てる
+  const env: NodeJS.ProcessEnv = { ...t.env, CARGO_ENCODED_RUSTFLAGS: androidRustflags(), TAURI_MA_BUILD_NUMBER: versionCode };
   delete env.RUSTFLAGS;
   if (devcheck) env.MEMOANIMA_MOBILE_DEVCHECK = "1";
   else delete env.MEMOANIMA_MOBILE_DEVCHECK;
@@ -960,7 +1700,8 @@ function buildAndroid(versionCode: string, devcheck: boolean, debug: boolean): v
   const version = JSON.parse(readFileSync(path.join(root, "src-tauri", "tauri.conf.json"), "utf8")).version as string;
   const dest = path.join(os.homedir(), "MemoAnima-apk");
   mkdirSync(dest, { recursive: true });
-  const out = path.join(dest, `MemoAnima-${version}-vc${versionCode}${devcheck ? "-devcheck" : ""}${debug ? "-debug" : ""}.apk`);
+  // ★V246d（独立のレビュー F2）: ギャラリーの入口を閉じた版は名前で区別できるようにする（環境変数の残りで普通の版が黙って閉じた版にならないように）
+  const out = path.join(dest, `MemoAnima-${version}-vc${versionCode}${noGalleryOn() ? "-nogallery" : ""}${iapOn() ? "-iap" : ""}${devcheck ? "-devcheck" : ""}${rec.perms ? "-rectest" : ""}${debug ? "-debug" : ""}.apk`);
   if (debug) copyFileSync(built, out);
   else {
     // release: リポジトリの外の試験の鍵で署名（パスワードは環境変数で apksigner に渡す・出さない）
@@ -981,11 +1722,11 @@ function buildAndroid(versionCode: string, devcheck: boolean, debug: boolean): v
     }
   }
   console.log(`できたもの: ~/${path.relative(os.homedir(), out).split(path.sep).join("/")}`);
-  checkApk(t, out, versionCode, devcheck, debug);
+  checkApk(t, out, versionCode, devcheck, debug, rec.perms, noGalleryOn(), iapOn());
 }
 
 /** できた APK を確かめる（署名・Manifest・.so の記号・走査）。`android-check` からも呼ぶ */
-function checkApk(t: AndroidTools, out: string, versionCode: string, devcheck: boolean, debug: boolean): void {
+function checkApk(t: AndroidTools, out: string, versionCode: string, devcheck: boolean, debug: boolean, recPerms = false, noGallery = false, iap = false): void {
   const version = JSON.parse(readFileSync(path.join(root, "src-tauri", "tauri.conf.json"), "utf8")).version as string;
   // 署名の確かめ（release だけ・名義は出す＝本名を入れていないこと）
   if (!debug) {
@@ -1009,15 +1750,40 @@ function checkApk(t: AndroidTools, out: string, versionCode: string, devcheck: b
   const badging = spawnSync(buildTool(t, "aapt2"), ["dump", "badging", out], { encoding: "utf8", maxBuffer: 64 << 20 }).stdout ?? "";
   const xml = spawnSync(buildTool(t, "aapt2"), ["dump", "xmltree", "--file", "AndroidManifest.xml", out], { encoding: "utf8", maxBuffer: 64 << 20 }).stdout ?? "";
   const mf = parseApkManifest(badging, xml);
+  // ★V246c: dataExtractionRules の指す先を名前にする（APK は参照の番号で出る）
+  mf.dataExtractionRules = resolveResourceRef(mf.dataExtractionRules, spawnSync(buildTool(t, "aapt2"), ["dump", "resources", out], { encoding: "utf8", maxBuffer: 256 << 20 }).stdout ?? "");
   console.log(`  Manifest: ${JSON.stringify(mf)}`);
   const minSdk = JSON.parse(readFileSync(path.join(root, "src-tauri", "tauri.android.conf.json"), "utf8")).bundle.android.minSdkVersion as number;
-  const bad = checkApkManifest(mf, versionCode, version, minSdk);
+  const bad = [...checkApkManifest(mf, versionCode, version, minSdk, recPerms ? REC_ANDROID_TEST_ID : ANDROID_EXPECT.packageName), ...recPermProblems(mf.permissions, recPerms)];
   if (bad.length) {
     for (const b of bad) console.error(`  ✗ ${b}`);
     process.exit(3);
   }
   // .so の未定義の記号（API 30 からの bionic の関数が残っていないか＝最小の API 29 の端末で読み込めるか）と、リンクの指定（NEEDED）
   checkSo(t, out, minSdk);
+  // ★V246 (A13): 配る版にギャラリーの偽の行き先・根の証明書の足しが無いこと（印のビルドには印があること）
+  const galleryBad = noGallery
+    ? [...noGalleryApkProblems([...zipEntries(readFileSync(out))]), ...(xmlHasAuthScheme(xml) ? ["入口を閉じた版の Manifest にログインの戻りの intent-filter（scheme com.arcana.memoanima）がある"] : [])]
+    : galleryApkProblems([...zipEntries(readFileSync(out))], devcheck);
+  console.log(`  ギャラリーの${noGallery ? "入口を閉じた版（MA_NO_GALLERY）" : devcheck ? "足し（確かめ画面の印あり）" : "足し（配る版）"}: ${galleryBad.length ? "✗" : "○"}`);
+  if (galleryBad.length) {
+    for (const b of galleryBad) console.error(`  ✗ ${b}`);
+    process.exit(3);
+  }
+  // ★V249a: 課金の形の取り違えを止める（課金なし・本物・偽の店）
+  const form = noGallery ? "none" : iapForm(iap, devcheck);
+  const iapBad = iapApkProblems([...zipEntries(readFileSync(out))], xml, mf.permissions, form);
+  console.log(`  課金の足し（${form === "none" ? "課金なし" : form === "play" ? "Play Billing" : "偽の店"}）: ${iapBad.length ? "✗" : "○"}`);
+  if (iapBad.length) {
+    for (const b of iapBad) console.error(`  ✗ ${b}`);
+    process.exit(3);
+  }
+  const jniBad = jniDexProblems([...zipEntries(readFileSync(out))]);
+  console.log(`  JNI から呼ぶ口と開くページの URL（dex）: ${jniBad.length ? "✗" : "○"}`);
+  if (jniBad.length) {
+    for (const b of jniBad) console.error(`  ✗ ${b}`);
+    process.exit(3);
+  }
   if (!scanTarget(out, debug ? null : devcheck)) process.exit(2);
   console.log("画面のファイル（dist-mobile・APK の中で縮めて入る）:");
   if (!scanTarget(path.join(root, "dist-mobile"), devcheck, DEVCHECK_JS_MARKERS, [PUBLIC_HANDLE(os.userInfo().username)])) process.exit(2);
@@ -1401,6 +2167,18 @@ export function aabNativeCode(entryNames: readonly string[]): string[] {
 
 /** ★V242b (A-1): release の AAB を組み、アップロード鍵で署名して確かめる（印なしだけ） */
 async function buildAab(versionCode: string): Promise<void> {
+  if (noGalleryOn()) console.log("★★ MA_NO_GALLERY=1: ギャラリーの入口を閉じた版を作る（できた物の名前に -nogallery が付く）。普通の版を作るなら環境変数を外す");
+  const ngp = noGalleryEnvProblem();
+  if (ngp) {
+    console.error(ngp);
+    process.exit(1);
+  }
+  const iapProblem = iapEnvProblem(); // ★V249a
+  if (iapProblem) {
+    console.error(iapProblem);
+    process.exit(1);
+  }
+  if (iapOn()) console.log(`★★ MA_IAP=1: 課金ありの版を作る（Play Billing ${IAP_BILLING_VERSION}・できた物の名前に -iap が付く）`);
   // ★V242d (C-1): 鍵の場所とパスワードの確かめは、Android の道具を探すより前（道具の無い機械でも、鍵の場所の間違いとパスワードの無いことはすぐ分かる）
   const ks = uploadKeystoreOrStop();
   if (!existsSync(ks)) {
@@ -1415,11 +2193,12 @@ async function buildAab(versionCode: string): Promise<void> {
     console.error("src-tauri/gen/android が無い（先に android-init）");
     process.exit(1);
   }
+  androidRecPrepare(gen, false); // ★V244t: 録音の許しの試しの足しが残っていたら始めない（配る版に入る）
   const icons = androidPostInit(gen);
   console.log(`アイコン: src-tauri/icons/android の ${icons.length} 個を res/ に入れた`);
   console.log(`android-extra（configChanges・MainActivity）: ${androidApplyExtra(gen)}`);
   // ビルドの子にはパスワードを渡さない・確かめ画面の印を必ず外す
-  const env: NodeJS.ProcessEnv = { ...envWithoutUploadPass(t.env), CARGO_ENCODED_RUSTFLAGS: androidRustflags() };
+  const env: NodeJS.ProcessEnv = { ...envWithoutUploadPass(t.env), CARGO_ENCODED_RUSTFLAGS: androidRustflags(), TAURI_MA_BUILD_NUMBER: versionCode };
   delete env.RUSTFLAGS;
   delete env.MEMOANIMA_MOBILE_DEVCHECK;
   delete env.TAURI_CONFIG; // ★V242b（レビュー R3）: 外から build.features で確かめ画面の印を入れさせない
@@ -1448,7 +2227,7 @@ async function buildAab(versionCode: string): Promise<void> {
   const version = JSON.parse(readFileSync(path.join(root, "src-tauri", "tauri.conf.json"), "utf8")).version as string;
   const dest = path.join(os.homedir(), "MemoAnima-aab");
   mkdirSync(dest, { recursive: true });
-  const out = path.join(dest, `MemoAnima-${version}-vc${versionCode}.aab`);
+  const out = path.join(dest, `MemoAnima-${version}-vc${versionCode}${noGalleryOn() ? "-nogallery" : ""}${iapOn() ? "-iap" : ""}.aab`);
   rmSync(out, { force: true });
   const senv = { ...envWithoutUploadPass(t.env), [UPLOAD_KEY.envPass]: pass };
   const sg = spawnSync(
@@ -1465,11 +2244,11 @@ async function buildAab(versionCode: string): Promise<void> {
     process.exit(1);
   }
   console.log(`できたもの: ~/${path.relative(os.homedir(), out).split(path.sep).join("/")}`);
-  checkAab(t, out, versionCode);
+  checkAab(t, out, versionCode, noGalleryOn(), iapOn());
 }
 
 /** ★V242b (A-3): できた AAB を確かめる（署名と名義・Manifest・.so の記号と 16KB・走査）。`android-aab-check` からも呼ぶ */
-function checkAab(t: AndroidTools, aab: string, versionCode: string): void {
+function checkAab(t: AndroidTools, aab: string, versionCode: string, noGallery = false, iap = false): void {
   const version = JSON.parse(readFileSync(path.join(root, "src-tauri", "tauri.conf.json"), "utf8")).version as string;
   const env = envWithoutUploadPass(t.env);
   const buf = readFileSync(aab);
@@ -1499,6 +2278,8 @@ function checkAab(t: AndroidTools, aab: string, versionCode: string): void {
   let mf: ApkManifest;
   let dumpOk = false;
   let debuggable = true;
+  let authScheme = false;
+  let xmltreeText = "";
   try {
     const proto = path.join(tmp, "base-proto.apk");
     writeFileSync(proto, aabProtoApk(zipEntries(buf)));
@@ -1507,12 +2288,14 @@ function checkAab(t: AndroidTools, aab: string, versionCode: string): void {
     dumpOk = bd.status === 0 && xt.status === 0;
     mf = { ...parseApkManifest(bd.stdout ?? "", xt.stdout ?? ""), nativeCode: aabNativeCode(names) };
     debuggable = xmlDebuggable(xt.stdout ?? "");
+    authScheme = xmlHasAuthScheme(xt.stdout ?? "");
+    xmltreeText = xt.stdout ?? "";
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
   console.log(`  Manifest（aapt2 ${path.basename(t.buildTools)}・proto の形）: ${JSON.stringify(mf)}`);
   const minSdk = JSON.parse(readFileSync(path.join(root, "src-tauri", "tauri.android.conf.json"), "utf8")).bundle.android.minSdkVersion as number;
-  const bad = checkApkManifest(mf, versionCode, version, minSdk);
+  const bad = [...checkApkManifest(mf, versionCode, version, minSdk), ...recPermProblems(mf.permissions, false)]; // ★V244t: 録音の許しのある AAB は断る
   if (!dumpOk) bad.push("aapt2 dump（proto の形）が失敗した");
   if (debuggable) bad.push("android:debuggable が真（debug の AAB は上げない）");
   if (bad.length) {
@@ -1521,6 +2304,28 @@ function checkAab(t: AndroidTools, aab: string, versionCode: string): void {
   }
   // ③ .so の記号と 16KB
   checkSo(t, aab, minSdk);
+  // ★V246 (A13): 配る版（AAB）にギャラリーの偽の行き先・根の証明書の足しが無いこと
+  const galleryBadAab = noGallery
+    ? [...noGalleryApkProblems([...zipEntries(readFileSync(aab))]), ...(authScheme ? ["入口を閉じた版の Manifest にログインの戻りの intent-filter（scheme com.arcana.memoanima）がある"] : [])]
+    : galleryApkProblems([...zipEntries(readFileSync(aab))], false);
+  console.log(`  ギャラリーの${noGallery ? "入口を閉じた版（MA_NO_GALLERY）" : "足し（配る版）"}: ${galleryBadAab.length ? "✗" : "○"}`);
+  if (galleryBadAab.length) {
+    for (const b of galleryBadAab) console.error(`  ✗ ${b}`);
+    process.exit(3);
+  }
+  const formAab = noGallery ? "none" : iapForm(iap, false);
+  const iapBadAab = iapApkProblems([...zipEntries(readFileSync(aab))], xmltreeText, mf.permissions, formAab); // ★V249a
+  console.log(`  課金の足し（${formAab === "none" ? "課金なし" : "Play Billing"}）: ${iapBadAab.length ? "✗" : "○"}`);
+  if (iapBadAab.length) {
+    for (const b of iapBadAab) console.error(`  ✗ ${b}`);
+    process.exit(3);
+  }
+  const jniBadAab = jniDexProblems([...zipEntries(readFileSync(aab))]);
+  console.log(`  JNI から呼ぶ口と開くページの URL（dex）: ${jniBadAab.length ? "✗" : "○"}`);
+  if (jniBadAab.length) {
+    for (const b of jniBadAab) console.error(`  ✗ ${b}`);
+    process.exit(3);
+  }
   // ④ 走査（確かめ画面の目印は 0 件であること）
   if (!scanTarget(aab, false)) process.exit(2);
   console.log("画面のファイル（いまの dist-mobile・AAB の中で縮めて入る。android-aab-check を単独で走らせたときは、その AAB を組んだときの物とは限らない）:");
@@ -1550,7 +2355,7 @@ async function main(): Promise<void> {
   if (cmd === "android-check" && arg && /^[1-9]\d{0,8}$/.test(args[2] ?? "")) {
     // できた APK を確かめ直す（ビルドし直さずに）: android-check <apk> <versionCode> [--devcheck] [--debug]
     const t = androidTools();
-    return checkApk(t, path.resolve(arg), args[2], flag("--devcheck"), flag("--debug"));
+    return checkApk(t, path.resolve(arg), args[2], flag("--devcheck"), flag("--debug"), flag("--rec-perms"), flag("--no-gallery"), flag("--iap"));
   }
   // ★V242b: Google Play の AAB（release だけ・確かめ画面の印も debug も受け付けない）
   if (cmd === "android-upload-key") return await androidUploadKey();
@@ -1558,6 +2363,10 @@ async function main(): Promise<void> {
     const refused = AAB_REFUSED_FLAGS.filter(flag);
     if (refused.length) {
       console.error(`android-aab は ${refused.join("・")} を受け付けない（Google Play に上げるのは release の印なしだけ）`);
+      process.exit(1);
+    }
+    if (process.env.MA_REC_TEST_PERMS !== undefined) {
+      console.error("android-aab は MA_REC_TEST_PERMS を受け付けない（録音の許しの試しは確かめ画面の印のビルドだけ。Google Play に上げる AAB に録音の許しを入れない）");
       process.exit(1);
     }
     if (!/^[1-9]\d{0,8}$/.test(arg ?? "") || args.length !== 2) {
@@ -1568,13 +2377,19 @@ async function main(): Promise<void> {
   }
   if (cmd === "android-aab-check" && arg && /^[1-9]\d{0,8}$/.test(args[2] ?? "")) {
     const t = androidTools();
-    return checkAab(t, path.resolve(arg), args[2]);
+    return checkAab(t, path.resolve(arg), args[2], flag("--no-gallery"), flag("--iap"));
   }
   if (cmd === "scan" && arg === "--selftest") process.exit(selftest() ? 0 : 1);
   if (cmd === "scan" && arg) {
     const t = path.resolve(arg);
     // .ipa と .app は Rust の目印・画面のフォルダ（dist-mobile）は画面の目印
     const front = statSync(t).isDirectory() && !t.endsWith(".app");
+    // ★V244u: 配る版のつもりで走らせたときは、試しの物（UIBackgroundModes・マイクの試しの文・試しのネイティブ）が入っていないことも見る（.ipa・.app だけ）
+    if (flag("--no-devcheck") && !front) {
+      const trace = pipTraceProblems(t);
+      for (const x of trace) console.error(`  ✗ ${x}`);
+      if (trace.length) process.exit(3);
+    }
     process.exit(scanTarget(t, flag("--devcheck") ? true : flag("--no-devcheck") ? false : null, front ? DEVCHECK_JS_MARKERS : DEVCHECK_MARKERS, front ? [PUBLIC_HANDLE(os.userInfo().username)] : []) ? 0 : 2);
   }
   console.log("usage: ios-init | ios <ビルド番号> [--devcheck] [--sim] | android-init | android <versionCode> [--devcheck] [--debug] | android-upload-key | android-aab <versionCode> | android-aab-check <aab> <versionCode> | scan <file|folder> [--devcheck|--no-devcheck] | scan --selftest");

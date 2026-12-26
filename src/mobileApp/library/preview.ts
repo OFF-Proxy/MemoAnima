@@ -16,7 +16,9 @@ import { playStartFrame } from "../../editor/playStart";
 import { PlayClock, startTimeOf, type BgmPlan, type PlayHost } from "../../editor/playClock";
 import { wakeFrame, sleepFrame, frameHasAsleep } from "../../editor/sleep";
 import { AudioPreview, bgmPlaybackRate, normalizeTrim } from "../../editor/audio";
-import { playbackSession, onAudioReset, nowPlaying } from "../ios/audioSession";
+import { playbackSession, onAudioReset, nowPlaying, watchPlayback } from "../ios/audioSession";
+import { toast } from "../ui/dialogs";
+import { mt } from "../i18n";
 import { t } from "../../i18n";
 
 /** 先回りして起こすコマの数（PC の PREVIEW_AHEAD） */
@@ -47,6 +49,8 @@ export interface PreviewView {
   canvas(): HTMLCanvasElement | null;
   /** 再生・コマ・ループ・音が変わった（ボタンとつまみを直す） */
   changed(): void;
+  /** ★V245v: 音の記録を 1 行（作品名・パスを書かない） */
+  log(line: string): void;
 }
 
 export class LibraryPreview {
@@ -66,11 +70,22 @@ export class LibraryPreview {
   private ended: { pp: Project; frame: number } | null = null;
   /** 描き直した数（検査と確かめ画面: 止めている 1 分間に増えない） */
   paints = 0;
+  /** ★V245r: 再生を始めた（▶・全画面の再生・つまみを離したあと）。小さな窓の MP4 を見えない所で作り始める合図 */
+  onStarted: (() => void) | null = null;
+  /** ★V245r: 小さな窓の持ち主。ほかの再生が始まるときに窓を止める（窓の出来事ではない） */
+  onOtherPlay: (() => void) | null = null;
 
   constructor(private view: PreviewView) {
     // ★V241k (A-212): 前に戻ったとき・中断から戻ったときに共有の AudioContext を作り直す前に、鳴らしている再生を止める（iOS だけ呼ばれる）
     onAudioReset(() => {
       if (this.playing) this.stop();
+    });
+    // ★V245v (A-267): 音の用意の記録と、曲が読めない・音の時計が進まないときの手当て
+    watchPlayback(this.audio, {
+      log: (l) => this.view.log(l),
+      notice: (k) => toast(mt(k === "bgm" ? "mb.audio.bgmFailed.msg" : "mb.audio.silent.msg")),
+      alive: () => this.playing,
+      retry: () => void this.start(),
     });
   }
 
@@ -79,6 +94,12 @@ export class LibraryPreview {
   }
   frameIndex(): number {
     return this.frame;
+  }
+  /** ★V245r: いまの再生の時刻（秒）。再生中は時計の位置（曲の長さの形は何周目かも含む）・止めていればいまのコマの頭 */
+  headTime(): number {
+    if (this.clock) return this.clock.frameHead();
+    const f = this.fps();
+    return f > 0 ? this.frame / f : 0;
   }
   frameCount(): number {
     return this.pp?.frames.length ?? 0;
@@ -287,6 +308,8 @@ export class LibraryPreview {
     if (!this.pp || this.playing) return;
     const gen = ++this.gen;
     this.playing = true;
+    this.onOtherPlay?.();
+    this.onStarted?.();
     this.view.changed();
     const pp = this.pp;
     const fps = FPS_TABLE[pp.speedIndex] || 8;

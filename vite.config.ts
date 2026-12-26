@@ -6,6 +6,16 @@ const host = process.env.TAURI_DEV_HOST;
 // https://vite.dev/config/
 export default defineConfig(async () => ({
 
+  // ★V244b (A-226): PC の入口は 2 つ＝メモアニマの窓（index.html）と、トーンとペンの種類の別ウィンドウ（kindpanel.html）
+  build: {
+    rollupOptions: {
+      input: {
+        index: "index.html",
+        kindpanel: "kindpanel.html",
+      },
+    },
+  },
+
   // M6-1: ffmpeg.wasm は内部で Worker を生成するため事前バンドルから除外
   // （除外しないと dev で worker の URL 解決が壊れる）
   optimizeDeps: {

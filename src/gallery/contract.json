@@ -1,0 +1,281 @@
+{
+  "contract": "memoanima-app-gallery",
+  "version": 1,
+  "note": "アプリとメモアニマギャラリーの約束 v1 の正（REQ_gallery_app_link_v1 §2・§2-4）。足すだけ・名前と意味を変えない。形を変えるときは v2 を並べる。R1＝auth、R2＝sync（J-124 で足した）、R3 で apple を足す。app_mark と bridge は、アプリの中のギャラリー（本体の M-5・ギャラリーの G-4）のために本体の線が足した（2026-12-11）。bridge の accept は、どちらの側もまだ使っていない 2026-12-15 に一度だけ直した（handover を触れてからの確かめの外にした。投稿画面は開いてすぐ作品を入れられ、大きい作品の続きの塊も 5 秒で切れない）。iap の節と、bridge の purchase の mode・足した語・app_mark の server_refuses は、購入の橋をどちらの側もまだ使っていない 2026-12-23 に本体の線が足した。断りの語 sandbox_not_allowed と、sync の見本の画像 thumb は、ギャラリーの線の答え（2026-12-25）に合わせて同じ日に本体の線が足した（thumb の受け口はギャラリーがまだ作っていない）。",
+  "origin": "https://gallery.memoanima.com",
+  "clients": {
+    "ios": "iPhone・iPad",
+    "android": "Android",
+    "windows": "Windows",
+    "mac": "Mac"
+  },
+  "redirect_uri": {
+    "private_use": "com.arcana.memoanima:/auth",
+    "loopback": "http://127.0.0.1:{port}/auth",
+    "loopback_clients": ["windows", "mac"],
+    "rule": "どちらも完全一致（後ろに道・クエリ・断片を足さない）。loopback の {port} は 1〜65535。localhost と [::1] は断る。"
+  },
+  "formats": {
+    "state": "^[A-Za-z0-9._~-]{1,256}$",
+    "code_challenge": "^[A-Za-z0-9_-]{43}$",
+    "code_challenge_method": "S256",
+    "code_verifier": "^[A-Za-z0-9._~-]{43,128}$",
+    "to": "/ で始まるこのサイトの道（よそへ向く値は / に落とす）"
+  },
+  "errors": {
+    "invalid_request": 400,
+    "invalid_grant": 400,
+    "invalid_token": 401,
+    "account_unavailable": 403,
+    "rate_limited": 429,
+    "readonly": 503,
+    "pass_required": 403,
+    "conflict": 409,
+    "missing_blobs": 409,
+    "too_large": 413,
+    "quota_exceeded": 413,
+    "unsupported_format": 422,
+    "daily_limit": 429,
+    "busy": 503,
+    "age_required": 403,
+    "minor_not_allowed": 403,
+    "already_subscribed": 409,
+    "store_pending": 409,
+    "sandbox_not_allowed": 403
+  },
+  "error_body": "{\"error\": \"<errors の語>\"}",
+  "not_found": "404・本文なし（時計の前・他人の物・無い物）",
+  "rate_limited_retry_after_seconds": 60,
+  "lifetimes_seconds": {
+    "code": 300,
+    "ticket": 60
+  },
+  "auth": {
+    "authorize": {
+      "method": "GET",
+      "path": "/app/v1/authorize",
+      "query": ["client", "redirect_uri", "state", "code_challenge", "code_challenge_method"],
+      "approve": "302 <redirect_uri>?code=<引き換えの印>&state=<同じ値>",
+      "cancel": "302 <redirect_uri>?error=access_denied&state=<同じ値>",
+      "bad_redirect_uri": "400 の画面（戻さない）",
+      "bad_other": "302 <redirect_uri>?error=invalid_request&state=<同じ値>"
+    },
+    "token": {
+      "method": "POST",
+      "path": "/api/app/v1/token",
+      "content_type": "application/json",
+      "body": ["code", "code_verifier", "redirect_uri"],
+      "ok": { "status": 200, "body": { "token": "string", "user": { "id": "string", "display_name": "string" } } }
+    },
+    "web_session": {
+      "method": "POST",
+      "path": "/api/app/v1/web-session",
+      "auth": "bearer",
+      "content_type": "application/json",
+      "body": ["to"],
+      "ok": { "status": 200, "body": { "url": "https://gallery.memoanima.com/app/v1/enter?ticket=<入る札>&to=<to>" } }
+    },
+    "enter": {
+      "method": "GET",
+      "path": "/app/v1/enter",
+      "query": ["ticket", "to"],
+      "ok": "303 <to>（Cookie ma_session と ma_app=<client>）",
+      "refused": "400 の画面（札が無い・使用済み・期限切れ・長い印が失効・別の方のログインが入っている）"
+    },
+    "logout": {
+      "method": "POST",
+      "path": "/api/app/v1/logout",
+      "auth": "bearer",
+      "ok": { "status": 204 }
+    },
+    "me": {
+      "method": "GET",
+      "path": "/api/app/v1/me",
+      "auth": "bearer",
+      "ok": { "status": 200, "body": { "id": "string", "display_name": "string", "plan": "free|pass", "pass_until": "string|null" } }
+    }
+  },
+  "sync": {
+    "rules": {
+      "work_id": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "sha256": "^[0-9a-f]{64}$",
+      "file": "作品のファイル＝ commit の blobs を、並べた順につないだバイト列（ほかの欄は無い）。pv6 は最後の塊の終わりの 16 バイトがトレーラ（\"AMPV6END\"＋u32LE＋u32LE）",
+      "formats": ["pv6", "pv5"],
+      "quota_bytes": { "free": 1073741824, "pass": 10737418240 },
+      "counted": "作品ごとの今の版の大きさの合計（前の版とゴミ箱は数えない）",
+      "blob_max_bytes": 67108864,
+      "work_max_bytes": 536870912,
+      "blobs_per_commit_max": 4000,
+      "missing_max_hashes": 1000,
+      "changes_page_max": 500,
+      "title_max_chars": 200,
+      "album_max_chars": 500,
+      "thumb_max_bytes": 65536,
+      "thumb": "作品の見本の画像（省ける）。PNG で 320×240、64KiB を超えるときは 160×120。commit の thumb は、その画像の塊の sha256（1 つ）。塊はほかの塊と同じく PUT で預ける。容量（quota）には数えない。work の thumb は、無ければ null",
+      "rev_max": 2147483647,
+      "trash_days": 30,
+      "versions_days": 30,
+      "versions": "直近 24 時間の版は全部・それより前は日本時間の 1 日に 1 つ（その日の最後の版）を 30 日まで残す。見る・戻すのはパスの方だけ",
+      "daily": { "puts": 200000, "put_bytes_per_quota": 2, "commits": 10000 },
+      "cursor": "changes の cursor は中身を読まない文字列（初めは付けない）",
+      "rev": "base_rev は今の版（新しい作品は 0）。rev は base_rev より大きい整数。前の版を戻すと、今の版＋1 の新しい版になる",
+      "retry_after": "rate_limited と busy は 60 秒・daily_limit は日本時間の次の 0 時までの秒数",
+      "resend": "同じ commit を送り直すと、確定済みで中身が同じなら 200 で同じ答え・違えば 409 conflict。busy は Retry-After のあとに同じ頼みを送り直す。missing_blobs なら、その塊を送ってから同じ commit を送り直す（片付けで消えた塊も同じ）",
+      "trash": "ゴミ箱の作品は deleted_at から 30 日で消え、changes にも出なくなる（端末は deleted_at から 30 日たったら一覧から外す）"
+    },
+    "work": { "work_id": "string", "rev": "number", "format": "pv6|pv5", "size": "number", "title": "string", "album": "string", "updated_at": "string", "deleted_at": "string|null", "thumb": "string|null" },
+    "status": {
+      "method": "GET",
+      "path": "/api/sync/v1/status",
+      "auth": "bearer",
+      "ok": { "status": 200, "body": { "used_bytes": "number", "quota_bytes": "number", "plan": "free|pass", "versions": "boolean" } }
+    },
+    "changes": {
+      "method": "GET",
+      "path": "/api/sync/v1/changes",
+      "auth": "bearer",
+      "query": ["cursor"],
+      "ok": { "status": 200, "body": { "works": ["<work>"], "cursor": "string", "more": "boolean" } }
+    },
+    "blobs_missing": {
+      "method": "POST",
+      "path": "/api/sync/v1/blobs/missing",
+      "auth": "bearer",
+      "content_type": "application/json",
+      "body": ["hashes"],
+      "ok": { "status": 200, "body": { "missing": ["string"] } }
+    },
+    "blob_put": {
+      "method": "PUT",
+      "path": "/api/sync/v1/blobs/{sha256}",
+      "auth": "bearer",
+      "content_type": "application/octet-stream",
+      "ok": { "status": 204 }
+    },
+    "blob_get": {
+      "method": "GET",
+      "path": "/api/sync/v1/blobs/{sha256}",
+      "auth": "bearer",
+      "ok": "200 application/octet-stream"
+    },
+    "commit": {
+      "method": "POST",
+      "path": "/api/sync/v1/works/{work_id}/commit",
+      "auth": "bearer",
+      "content_type": "application/json",
+      "body": ["base_rev", "rev", "format", "blobs", "size", "title", "album"],
+      "body_optional": ["thumb"],
+      "ok": { "status": 200, "body": { "work": "<work>" } },
+      "conflict": "409 {\"error\": \"conflict\", \"server_rev\": <number>, \"deleted\": <boolean>}",
+      "missing": "409 {\"error\": \"missing_blobs\", \"missing\": [<sha256>]}",
+      "quota": "413 {\"error\": \"quota_exceeded\", \"used_bytes\": <number>, \"quota_bytes\": <number>}"
+    },
+    "manifest": {
+      "method": "GET",
+      "path": "/api/sync/v1/works/{work_id}",
+      "auth": "bearer",
+      "query": ["rev"],
+      "ok": { "status": 200, "body": { "work_id": "string", "rev": "number", "format": "pv6|pv5", "size": "number", "blobs": ["string"], "created_at": "string" } }
+    },
+    "delete": {
+      "method": "POST",
+      "path": "/api/sync/v1/works/{work_id}/delete",
+      "auth": "bearer",
+      "content_type": "application/json",
+      "body": ["base_rev"],
+      "ok": { "status": 200, "body": { "work": "<work>" } }
+    },
+    "restore": {
+      "method": "POST",
+      "path": "/api/sync/v1/works/{work_id}/restore",
+      "auth": "bearer",
+      "ok": { "status": 200, "body": { "work": "<work>" } }
+    },
+    "versions": {
+      "method": "GET",
+      "path": "/api/sync/v1/works/{work_id}/versions",
+      "auth": "bearer",
+      "ok": { "status": 200, "body": { "versions": [{ "rev": "number", "size": "number", "created_at": "string" }] } }
+    },
+    "version_restore": {
+      "method": "POST",
+      "path": "/api/sync/v1/works/{work_id}/versions/{rev}/restore",
+      "auth": "bearer",
+      "ok": { "status": 200, "body": { "work": "<work>" } }
+    }
+  },
+  "app_mark": {
+    "cookie": "ma_app",
+    "values": ["ios", "android"],
+    "set_by": ["アプリ（ギャラリーの WebView を作るたび、最初の読み込みの前）", "/app/v1/enter"],
+    "attributes": "Path=/; Secure; SameSite=Lax（Domain を付けない）",
+    "use": "見せ方だけ（購入の入口を出さない・ダウンロードと続きを描くを bridge へ・投稿画面が作品を受け取る・「初めての方へ」を出さない）。守りの判定に使わない（`server_refuses` の2つを除く）",
+    "server_refuses": "ma_app が ios・android のとき、購入の受け口（/api/checkout/*）とパスの手続きの受け口（/api/me/pass/portal）は、サーバーでも断る（ウェブには響かない）。見せ方のほかに印を使うのは、この2つだけ",
+    "without_bridge": "Cookie があっても bridge が見つからなければ、ボタンの動きはウェブと同じ（購入の入口は Cookie だけで隠す）"
+  },
+  "bridge": {
+    "name": "memoanima",
+    "ios": "window.webkit.messageHandlers.memoanima.postMessage(msg) が Promise を返す（答えは JSON の文字列）",
+    "android": "memoanima.postMessage(JSON.stringify(msg)) で送り、memoanima.onmessage に { id, …答え } の JSON の文字列が届く（WebViewCompat.addWebMessageListener）",
+    "accept": "origin が上の origin と完全に一致・いちばん外のページ（main frame）・同時に 1 つ。receive と purchase は、さらにギャラリーの画面に触れてから gesture_ms 以内のときだけ。handover は触れてからの確かめをしない（渡すのは利用者がアプリで［投稿］を押した作品だけ・道が /post のページからだけ・handover_keep_seconds まで・/post を離れたらアプリが消す）。purchase の mode が info のときは、触れてからの確かめをしない",
+    "gesture_ms": 5000,
+    "message": { "op": "<ops の語>", "id": "^[A-Za-z0-9_-]{1,64}$", "args": "object" },
+    "reply_ok": { "id": "<message の id>", "ok": true },
+    "reply_error": { "id": "<message の id>", "ok": false, "error": "<bridge の errors の語>" },
+    "ops": {
+      "receive": {
+        "args": { "work_id": "^[0-9A-HJKMNP-TV-Z]{26}$", "intent": "download|continue" },
+        "app_fetches": "GET /dl/{work_id}（URL はアプリが組む・ページから URL を受け取らない・ギャラリーの WebView の Cookie で）",
+        "ok": { "name": "<ライブラリに入った名前>" },
+        "status_to_error": { "401": "not_logged_in", "403": "not_logged_in", "404": "not_found", "429": "limit" },
+        "login_redirect": "/login へ転送されたら not_logged_in（転送を追わない・ログインの画面を作品として読まない）",
+        "continue": "答えを返してから、描く画面で開く",
+        "answers": "作品を取り終えてライブラリに入れたあとに 1 回だけ答える。受けてから 665 秒より前に必ず答える（鍵 5 秒・取得 600 秒・取り込み 60 秒）。ページはそれより長く待つ"
+      },
+      "handover": {
+        "args": { "part": "number（0 から）" },
+        "page": "道が /post のページからだけ",
+        "ok": { "name": "string", "format": "memoanima|kwz|ppm", "size": "number", "sha256": "^[0-9a-f]{64}$", "parts": "number", "part": "number", "data": "base64（もとのバイトで最大 part_bytes）", "parent": "<work_id>|null" },
+        "opens": "/post?app=1（続きの元があれば /post?app=1&parent={work_id}）"
+      },
+      "purchase": {
+        "args": { "mode": "info|buy|restore（無ければ buy）", "product": "pass_month|pass_year（buy のときだけ）" },
+        "info": { "ok": { "store": "app_store|google_play", "products": [{ "product": "pass_month|pass_year", "price": "<ストアの表示の字・税込>", "period": "month|year", "trial_days": "7|0" }] } },
+        "buy": { "ok": { "plan": "pass", "pass_until": "<ISO 8601>" } },
+        "restore": { "ok": { "plan": "free|pass", "pass_until": "<ISO 8601>|null" } }
+      }
+    },
+    "part_bytes": 4194304,
+    "handover_keep_seconds": 1800,
+    "errors": ["not_available", "no_gesture", "busy", "invalid", "wrong_page", "nothing", "not_logged_in", "not_found", "limit", "too_large", "unsupported_format", "failed", "cancelled", "age_required", "minor_not_allowed", "already_subscribed", "pending"],
+    "login": "いちばん外のページで /login か /auth/{google|x|discord|apple} へ移ろうとしたら、アプリが止めて OS のブラウザのログイン（auth）を始め、/login の return_to へ入る札で戻す。/auth/logout への移動は通し、アプリは長い印を失効させて WebView の Cookie を消す",
+    "external": "ギャラリーの origin の外へ、いちばん外のページが移ろうとしたら、アプリが止めて OS のブラウザで開く。http: は開かない。blocked_origins はどちらでも開かない",
+    "blocked_origins": ["https://checkout.stripe.com", "https://billing.stripe.com", "https://buy.stripe.com"]
+  },
+  "iap": {
+    "products": {
+      "pass_month": { "app_store": "com.arcana.memoanima.pass.month", "google_play": { "subscription": "gallery_pass", "base_plan": "month" } },
+      "pass_year": { "app_store": "com.arcana.memoanima.pass.year", "google_play": { "subscription": "gallery_pass", "base_plan": "year" } }
+    },
+    "prepare": {
+      "method": "POST",
+      "path": "/api/app/v1/iap/prepare",
+      "auth": "Authorization: Bearer <長い印>",
+      "body": { "store": "app_store|google_play", "product": "pass_month|pass_year" },
+      "ok": { "account_token": "<アカウントごとに 1 つの UUID の小文字>" },
+      "errors": ["invalid_token", "age_required", "minor_not_allowed", "account_unavailable", "already_subscribed", "invalid_request", "rate_limited", "readonly"],
+      "closed": "時計の前は 404・本文なし"
+    },
+    "verify": {
+      "method": "POST",
+      "path": "/api/app/v1/iap/verify",
+      "auth": "Authorization: Bearer <長い印>",
+      "body_app_store": { "store": "app_store", "transaction_id": "<数字の文字列>" },
+      "body_google_play": { "store": "google_play", "purchase_token": "<文字列>" },
+      "ok": { "plan": "pass|free", "pass_until": "<ISO 8601>|null", "state": "active|trial|expired|refunded" },
+      "errors": ["invalid_token", "conflict", "store_pending", "sandbox_not_allowed", "busy", "invalid_request", "rate_limited", "readonly"],
+      "closed": "時計の前は 404・本文なし",
+      "finish": "アプリが取引を終えてよいのは、200（state が何でも）と conflict と sandbox_not_allowed のときだけ。ほかは終えずに残し、次にギャラリーを開いたときに送り直す"
+    }
+  }
+}

@@ -33,6 +33,7 @@ import {
   H,
   sanitizeFolders,
   sanitizeAudio,
+  normPitch,
 } from "./model";
 
 const MAGIC = "ANIMEMO";
@@ -213,6 +214,7 @@ function encodeProjectHead(p: Project): { bits: 8 | 16; headPart: string } {
                 syncMode: p.audio.bgm.syncMode,
                 baseSpeedIndex: p.audio.bgm.baseSpeedIndex,
                 name: p.audio.bgm.name,
+                pitch: normPitch(p.audio.bgm.pitch), // V244s: 0・無いは書かない
               }
             : null,
           se: p.audio.se.map((s) => ({
@@ -223,6 +225,7 @@ function encodeProjectHead(p: Project): { bits: 8 | 16; headPart: string } {
             data: bytesToBase64(s.data),
             volume: s.volume,
             muted: s.muted,
+            pitch: normPitch(s.pitch), // V244s: 0・無いは書かない
           })),
         }
       : undefined,
@@ -837,7 +840,7 @@ function buildProject(doc: LoadedDoc, frames: Frame[]): Project {
     const d = src as Record<string, unknown> | null | undefined;
     if (!d || typeof d.data !== "string") return null;
     try {
-      return {
+      const track: BgmTrack = {
         source: d.source === "external" ? "external" : d.source === "mic" ? "mic" : "kwz",
         mime: typeof d.mime === "string" ? d.mime : "audio/wav",
         data: base64ToBytes(d.data),
@@ -851,6 +854,10 @@ function buildProject(doc: LoadedDoc, frames: Frame[]): Project {
           typeof d.baseSpeedIndex === "number" ? d.baseSpeedIndex : baseDefault,
         name: typeof d.name === "string" ? d.name : undefined,
       };
+      // V244s: 声の高さ。範囲の外・整数でない・数でない値は鍵ごと落とす（0 も鍵を持たない）
+      const pitch = normPitch(d.pitch);
+      if (pitch !== undefined) track.pitch = pitch;
+      return track;
     } catch (e) {
       console.warn("BGMデータの復元に失敗（BGMなしとして続行）:", e);
       return null;
@@ -865,7 +872,7 @@ function buildProject(doc: LoadedDoc, frames: Frame[]): Project {
           for (const d of doc.audio.se) {
             if (!d || typeof d.id !== "string" || typeof d.data !== "string") continue;
             try {
-              se.push({
+              const st: SeTrack = {
                 id: d.id,
                 name: typeof d.name === "string" ? d.name : d.id,
                 source:
@@ -875,7 +882,10 @@ function buildProject(doc: LoadedDoc, frames: Frame[]): Project {
                 volume:
                   typeof d.volume === "number" ? Math.max(0, Math.min(1, d.volume)) : 1,
                 muted: d.muted === true,
-              });
+              };
+              const spitch = normPitch(d.pitch); // V244s
+              if (spitch !== undefined) st.pitch = spitch;
+              se.push(st);
             } catch (e) {
               console.warn(`SE(${d.id})の復元に失敗（このSEを除外）:`, e);
             }

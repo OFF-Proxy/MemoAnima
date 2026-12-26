@@ -36,6 +36,8 @@ pub mod init;
 pub mod iotmp;
 // ★V231 (M-4・iOS): 出し入れの iOS のネイティブとのつなぎ（ネイティブの口は中の iOS の cfg だけ・決まりは cargo test で回す）
 pub mod ios_io;
+// ★V245 (M-5・iOS): アプリの中のギャラリーのネイティブ（MAGallery.m）が呼ぶ口（投稿用に渡す作品の場所）
+pub mod ios_gallery;
 // V224 (M-2c): ライブラリの命令（一覧・サムネ・ヘッダ・作品とアルバムを消す・控えから戻す。場所は Rust が決める）
 pub mod library;
 pub mod names;
@@ -220,7 +222,7 @@ pub fn port_body_for_test(meta: &serde_json::Value, parts: &[&[u8]]) -> Vec<u8> 
 /// ログに 1 行（作品名・パスを渡さないこと。呼び出し側が決まった文だけを渡す）
 pub fn log_line(d: &Dirs, line: &str) {
     let _ = fs::create_dir_all(&d.logs);
-    let _ = crate::append_log_line(&d.logs, line);
+    let _ = crate::append_log_line(&d.logs, &applog::stamped(std::time::SystemTime::now(), line));
 }
 
 /// ライブラリの中のアルバムを、受けた名前から実の名前で見つける（同じ字が在ればそれ・無ければ大小と NFC だけ違うものが 1 つ）。

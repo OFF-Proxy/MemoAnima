@@ -43,6 +43,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { editorFileHaving, readEditorSource } from "./editorSource";
+import { undoV244 } from "./v244_smoke"; // ★V244 (A-220): raster.ts は TONE_TILES の最後に 10 を足しただけ＝字で戻すと前と同じ
 
 let pass = 0;
 let fail = 0;
@@ -472,7 +473,7 @@ try {
 const RASTER_SHA_BEFORE_V191 = "23af7320c29458a6da5f2c72f2da75d47711e1912fd63d04ae754aa29f58f1be";
 {
   const f = path.join(root, "src/editor/raster.ts");
-  const actual = fs.existsSync(f) ? crypto.createHash("sha256").update(fs.readFileSync(f)).digest("hex") : "";
+  const actual = fs.existsSync(f) ? crypto.createHash("sha256").update(undoV244("src/editor/raster.ts", fs.readFileSync(f, "utf8"))).digest("hex") : "";
   check(
     "[S-1] ★src/editor/raster.ts が V191 を始める前から 1 バイトも変わっていない",
     actual === RASTER_SHA_BEFORE_V191,

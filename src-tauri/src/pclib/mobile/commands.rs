@@ -18,7 +18,7 @@ use super::ops::{AlbumPlace, FreeSpace, WorkPlace};
 use super::save::{Hooks, NewMeta, NoHooks, OverwriteMeta, SaveResult};
 use super::sessions::SessionEntry;
 use super::init::{LibraryInit, LibraryInitArgs};
-use super::applog::LogAppendArgs;
+use super::applog::{LogAppendArgs, LogExportArgs};
 use super::settings::SettingsMergeArgs;
 use super::{applog, chunks, code, evac, find, init, iotmp, ops, save, sessions, settings, zipio, Dirs, Refusal};
 // V224 (M-2c): ライブラリの命令（中身は library.rs）
@@ -238,6 +238,10 @@ pub fn args_settings_merge(d: &Dirs, a: &SettingsMergeArgs) -> Result<(), Refusa
 }
 
 pub fn args_log_append(d: &Dirs, a: &LogAppendArgs) -> Result<(), Refusal> {
+    // ★V245w: 起動の行にだけ、何回目の読み込みかと端末の語を足す
+    if a.line.starts_with(applog::BOOT_MARK) {
+        return applog::append(d, &applog::boot_line(&a.line, applog::next_load(), &applog::device_words()));
+    }
     applog::append(d, &a.line)
 }
 
@@ -518,9 +522,28 @@ pub fn mobile_settings_merge(app: tauri::AppHandle, args: SettingsMergeArgs) -> 
 
 /// V220: ログに 1 行（制御文字を落とす → 置き場を伏せる → 長さを切る。作品名は呼ぶ側が渡さない＝W-10）
 #[tauri::command]
-pub fn mobile_log_append(app: tauri::AppHandle, args: LogAppendArgs) -> Result<(), String> {
+pub fn mobile_log_append(app: tauri::AppHandle, mut args: LogAppendArgs) -> Result<(), String> {
     let d = dirs_from_app(&app)?;
+    // ★V245w: 起動の行にビルドの番号を足す（組み立ての台本が --config で入れた値）
+    if args.line.starts_with(applog::BOOT_MARK) {
+        args.line = format!("{} build={}", args.line, build_number());
+    }
     args_log_append(&d, &args).map_err(String::from)
+}
+
+/// ★V245w: ビルドの番号（TestFlight の番号・versionCode）。scripts/mobile_build.ts が組み立てのときに環境変数で渡す
+fn build_number() -> &'static str {
+    option_env!("TAURI_MA_BUILD_NUMBER").unwrap_or("?")
+}
+
+/// ★V245w (A-268): 記録を書き出し用の一時の場所へ置いて、名札を返す（渡すのは今ある共有と保存の口）
+#[tauri::command]
+pub fn mobile_log_export(app: tauri::AppHandle, args: LogExportArgs) -> Result<String, String> {
+    use tauri::Manager;
+    let d = dirs_from_app(&app)?;
+    let cache = app.path().app_cache_dir().map_err(|_| String::from(Refusal(code::IO)))?;
+    let version = app.package_info().version.to_string();
+    applog::export(&d, &iotmp::IoDirs::under(&cache), &args.name, &version, &build_number(), &applog::device_words(), std::time::SystemTime::now()).map_err(String::from)
 }
 
 // ---------------- V224 (M-2c): ライブラリの命令（iOS と Android の両方の登録の表・場所は dirs_from_app） ----------------
@@ -1222,6 +1245,64 @@ pub fn mobile_move_task_to_back(webview: tauri::Webview) -> Result<(), String> {
     }
 }
 
+/// ★V246f (部D・A21): 設定から、決まった 3 つのページ（規約・プライバシーポリシー・外部送信）を OS のブラウザで開く。引数は「どれか」を選ぶ語だけ
+/// （URL は引数に取らない・URL は Android 側の定数）。アプリからは通信しない（OS のブラウザを開くだけ）。一覧に無い語は断る
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpenExternalArgs {
+    pub which: String,
+}
+/// 開いてよい語
+pub const EXTERNAL_PAGES: &[&str] = &["terms", "privacy", "external"];
+
+#[tauri::command]
+pub fn mobile_open_external(webview: tauri::Webview, args: OpenExternalArgs) -> Result<(), String> {
+    if !EXTERNAL_PAGES.contains(&args.which.as_str()) {
+        return Err(code::BAD_REQUEST.to_string());
+    }
+    #[cfg(target_os = "android")]
+    {
+        let (tx, rx) = std::sync::mpsc::channel::<bool>();
+        let which = args.which.clone();
+        // ★V246f（レビューの直す）: 3 秒で諦めて失敗を返したあとに、遅れて起動しないよう、時間切れの印を共有する
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancelled_ui = cancelled.clone();
+        webview
+            .with_webview(move |w| {
+                w.jni_handle().exec(move |env, activity, _webview| {
+                    use tauri::wry::prelude::jni::objects::{JObject, JValue};
+                    if cancelled_ui.load(std::sync::atomic::Ordering::SeqCst) {
+                        return;
+                    }
+                    let ok = (|| -> Option<bool> {
+                        let s = env.new_string(&which).ok()?;
+                        let o = JObject::from(s);
+                        env.call_method(activity, "openExternal", "(Ljava/lang/String;)Z", &[JValue::Object(&o)]).ok()?.z().ok()
+                    })()
+                    .unwrap_or(false);
+                    // ★呼べなかったとき（R8 で消えた・名前や形が違う）は Java の例外が残り、主スレッドに戻ったところでアプリごと落ちる（android_io と同じ）
+                    if env.exception_check().unwrap_or(false) {
+                        let _ = env.exception_clear();
+                    }
+                    let _ = tx.send(ok);
+                });
+            })
+            .map_err(|_| code::IO.to_string())?;
+        match rx.recv_timeout(std::time::Duration::from_secs(3)) {
+            Ok(true) => Ok(()),
+            _ => {
+                cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+                Err(code::IO.to_string())
+            }
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = webview;
+        Err(code::UNSUPPORTED.to_string())
+    }
+}
+
 /// V212: 前の起動の塊を片付ける（Android の setup が起動のたびに呼ぶ。試験用のライブラリは起動のたびに閉じるので、ここは本物の置き場。
 /// 試験用の置き場は、次に始めるときに `chunks::begin` が片付ける）
 pub fn sweep_chunks(app: &tauri::AppHandle) {
@@ -1243,6 +1324,8 @@ pub const ANDROID_COMMANDS: &[&str] = &[
     "mobile_read_end",
     // V224 (A-4): 戻るボタンで裏へ回す
     "mobile_move_task_to_back",
+    // ★V246f (部D): 規約・プライバシーポリシー・外部送信を OS のブラウザで開く
+    "mobile_open_external",
 ];
 
 /// ★モバイルの命令の名前（contract.json の commands と同じ並び・contract.rs が [`handler`] の字と突き合わせる）
@@ -1278,6 +1361,7 @@ pub const COMMANDS: &[&str] = &[
     "mobile_delete_album",
     "mobile_recoverable_list",
     "mobile_recover",
+    "mobile_log_export",
     // V229 (M-4): 出し入れ
     "mobile_io_cleanup",
     "mobile_out_begin",
@@ -1341,6 +1425,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         mobile_delete_album,
         mobile_recoverable_list,
         mobile_recover,
+        mobile_log_export,
         mobile_io_cleanup,
         mobile_out_begin,
         mobile_out_write,
@@ -1415,6 +1500,7 @@ pub fn dispatch(d: &Dirs, cmd: &str, payload: &serde_json::Value, body: &[u8], h
         "mobile_settings_read" => Ok(Reply::Json(none_settings_read(d))),
         "mobile_settings_merge" => json(args_settings_merge(d, &args::<SettingsMergeArgs>(payload)?)),
         "mobile_log_append" => json(args_log_append(d, &args::<LogAppendArgs>(payload)?)),
+        "mobile_log_export" => json(applog::export(d, &harness_io(d), &args::<LogExportArgs>(payload)?.name, "harness", "0", "", std::time::SystemTime::now())),
         // V224: ライブラリの命令
         "mobile_library_list" => json(none_library_list(d)),
         "mobile_library_stamp" => json(none_library_stamp(d)),
@@ -1456,6 +1542,7 @@ pub fn dispatch(d: &Dirs, cmd: &str, payload: &serde_json::Value, body: &[u8], h
         "mobile_read_end" => json(args_read_end(&args::<DownloadArgs>(payload)?)),
         // V224: Activity が無い（検査）＝使えない
         "mobile_move_task_to_back" => Err(code::UNSUPPORTED.to_string()),
+        "mobile_open_external" => Err(code::UNSUPPORTED.to_string()),
         _ => Err("unknown-command".to_string()),
     }
 }

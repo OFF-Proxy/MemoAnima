@@ -42,6 +42,7 @@ fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 
         mobile_settings_read,
         mobile_settings_merge,
         mobile_log_append,
+        // ★V245w (A-268): 記録を書き出す
         // V224 (M-2c・V211b の F2): ライブラリの命令（場所は Rust が決める。PC の命令 7 本の代わり＝contract.json の commands と同じ並び）
         mobile_library_list,
         mobile_library_stamp,
@@ -52,6 +53,7 @@ fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 
         mobile_delete_album,
         mobile_recoverable_list,
         mobile_recover,
+        mobile_log_export,
         // V229 (M-4): 出し入れ（iOS と Android の両方。ネイティブの画面は Android だけ・iOS は unsupported）
         mobile_io_cleanup,
         mobile_out_begin,
@@ -103,6 +105,9 @@ fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 
         // V224 (A-4・D-M1-7): 戻るボタンで Activity を壊さずに裏へ回す（JNI の moveTaskToBack）
         #[cfg(target_os = "android")]
         mobile_move_task_to_back,
+        // ★V246f (部D): 規約・プライバシーポリシー・外部送信を OS のブラウザで開く（URL は Android 側の定数・引数は語だけ）
+        #[cfg(target_os = "android")]
+        mobile_open_external,
         // PC の命令は app_info だけ（場所を受けない）。★V224: 場所を JS から受ける PC の命令 7 本（read_file_raw・list_albums・scan_library・
         //  list_recoverable・recover_project・delete_note・delete_album）は外した（V211b の F2・scripts/v224_smoke.ts [R]）
         crate::app_info,

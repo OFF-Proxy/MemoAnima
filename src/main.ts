@@ -3,7 +3,7 @@
 // M0レガシーのフォルダ閲覧はM3で撤去（REQ v1.7 D-22）。
 
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event"; // ★V230 (A-148): 開いている間に届いたファイルの知らせ
+import { listen, emitTo } from "@tauri-apps/api/event"; // ★V230 (A-148): 開いている間に届いたファイルの知らせ／★V244b: 別ウィンドウとのやりとり
 import { open as openNativeDialog, save as saveNativeDialog } from "@tauri-apps/plugin-dialog";
 // U-1: 更新履歴を既定ブラウザで開く（tauri-plugin-opener は M0 から導入済み・権限もある）
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -14,6 +14,7 @@ import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { runGuide, GuideStep } from "./guide";
 import { LibraryScreen, LibraryView, readProjectRaw, samePath } from "./library"; // V169 (B-2): .memoanima を読む唯一の道
 import { Editor, EditorSaveContext, sanitizeMiniDock, type SaveTargetStatus, type WorkFileRef } from "./editor/editor";
+import { KIND_WIN_LABEL, KP_STATE, KP_ACT, KP_GEOM, KP_CLOSED } from "./editor/kindShared"; // ★V244b (A-226)
 // V199 (A-106): オートセーブの復元の知らせの名前（保存先が分かればファイルの名前）
 import { autosaveNoticeTitle, baseFromSavedPath } from "./editor/workTitle";
 // V201 (P-3): オートセーブの封筒（生のバイト列）を分ける（保存とオートセーブの共通の部品）
@@ -210,6 +211,14 @@ type Settings = {
   frameDeleteConfirm?: boolean;
   /** M14 (S-3): 右パネルの「種類/トーン」一覧を開いているか。**未設定＝閉**（`=== true` で見る）。追加のみ */
   toneOpen?: boolean;
+  /** ★V244b (A-226・REQ_pc_next §9-1): トーンとペンの種類の一覧の形。mode＝"closed" | "dock"（右の列の横に並べる）| "window"（別ウィンドウ）・
+   *  last＝最後に使った形（見出しのボタンはこれで開く・初めは "dock"）・win＝別ウィンドウの場所と大きさ（外の枠の左上と中の大きさ・物理の画素）。
+   *  V244 の形（open・x・y＝浮いたパネル）も読む（open が true なら "dock"・x と y は捨てる）。読むのは editor の readKindPanelSetting（壊れた値は閉）。**未設定＝閉**。追加のみ */
+  kindPanel?: { mode?: string; last?: string; win?: { x: number; y: number; w: number; h: number }; open?: boolean; x?: number; y?: number };
+  /** ★V243 (A-139): 描き味（手ブレ補正・筆圧で太さ・ピクセル格子）。無い＝オン（今までの既定）。モバイルの設定の表と分け合える名前 */
+  stabilizer?: boolean;
+  pressure?: boolean;
+  pixelGrid?: boolean;
   /** M16 (D-1): トーンを「コマでずらす」か。**未設定＝オフ**（`=== true` で見る）。追加のみ */
   ditherFrameShift?: boolean;
   /** M17: マイ柄（カスタムトーン）。色は RGB で持つ（索引ではない）＝どの作品でも同じ色。上限12・追加のみ。
@@ -2183,10 +2192,8 @@ function openImageImportDialog(
     const drawRaw = () => {
       const img = images[curPage()];
       const P = canvasPlacement(img.w, img.h, o.fit, o.zoom, o.center);
-      cctx.fillStyle = o.paper; // 全体を入れるの余白＝紙（変換後と同じ）
+      cctx.fillStyle = o.paper; // 全体を入れるの余白と、元が透明な所＝紙（変換後と同じ・V251a A-277）
       cctx.fillRect(0, 0, W, H);
-      cctx.fillStyle = "#000000"; // 透明な画素は、変換では RGB のまま（黒）になる
-      cctx.fillRect(P.dx0, P.dy0, P.dw, P.dh);
       cctx.imageSmoothingEnabled = P.dw <= img.w; // 拡大は最近傍（取り込んだ結果と同じにじまない見え方）
       cctx.imageSmoothingQuality = "high";
       cctx.drawImage(rawFor(curPage()), P.dx0, P.dy0, P.dw, P.dh);
@@ -2477,6 +2484,9 @@ function showEditor(
   editor.restoreFrameDeleteConfirm(settings.frameDeleteConfirm);
   // M14 (S-3): トーン一覧の折りたたみ（true 以外は閉＝既定）
   editor.restoreToneOpen(settings.toneOpen);
+  editor.restoreKindPanel(settings.kindPanel); // ★V244 (A-222)／★V244b (A-226): 形（閉じる・並べる・別ウィンドウ）と別ウィンドウの場所
+  // ★V243 (A-139): 描き味（false のときだけ切る＝無い・壊れた値は今までの既定の全部オン）
+  editor.restoreFeel(settings.stabilizer, settings.pressure, settings.pixelGrid);
   // M16 (D-1): トーンのコマ間シフト（true 以外はオフ＝既定）
   editor.restoreDitherFrameShift(settings.ditherFrameShift);
   // M17: マイ柄（壊れた要素だけ捨てる）／「登録した色で塗る」（false 以外はオン＝既定）
@@ -2538,6 +2548,30 @@ function showEditor(
       // M14 (S-3): トーン一覧の開閉も同じ流儀（ヘッダを押した瞬間に保存）
       onToneOpenChange: (open) => {
         settings.toneOpen = open;
+        invoke("save_settings", { settings }).catch(() => {});
+      },
+      // ★V244 (A-222): 別のパネルの開閉と場所も同じ流儀（押した・離した瞬間に保存）
+      // ★V244b (A-226): 形・最後に使った形・別ウィンドウの場所（動かしたあとは editor が 400ms まとめてから呼ぶ）
+      onKindPanelChange: (v) => {
+        settings.kindPanel = v;
+        invoke("save_settings", { settings }).catch(() => {});
+      },
+      // ★V244b (A-226・§9-1 の 4〜7): 別ウィンドウ。作る・閉じる・題・フォーカスは Rust（kindwin.rs）・中身の写しはイベントで送る
+      kindWindow: {
+        open: (title, geom) =>
+          invoke<boolean>("kind_window_open", { title, geom })
+            .then((ok) => ok === true)
+            .catch(() => false),
+        close: () => void invoke("kind_window_close").catch(() => {}),
+        title: (title) => void invoke("kind_window_title", { title }).catch(() => {}),
+        send: (snap) => void emitTo(KIND_WIN_LABEL, KP_STATE, snap).catch(() => {}),
+        focusMain: () => void invoke("kind_window_focus_main").catch(() => {}),
+      },
+      // ★V243 (A-139): 描き味のチップも同じ流儀（押した瞬間に保存）
+      onFeelChange: (f) => {
+        settings.stabilizer = f.stabilizer;
+        settings.pressure = f.pressure;
+        settings.pixelGrid = f.pixelGrid;
         invoke("save_settings", { settings }).catch(() => {});
       },
       // M16 (D-1): 「コマでずらす」トグルも同じ流儀（押した瞬間に保存）
@@ -4683,6 +4717,10 @@ function openedStartupDone() {
 window.addEventListener("DOMContentLoaded", async () => {
   // ★V230 (A-148): 開いている間に届いた知らせ（2 つ目の起動・Finder）。受け取って待たせる（乗せるのは準備ができてから）
   void listen("opened-files", () => void pullOpenedFiles()).catch(() => {});
+  // ★V244b (A-226): トーンとペンの種類の別ウィンドウからの知らせ（選んだ・押したキー）と、Rust の知らせ（動かした・閉じた）。中身は editor が確かめる
+  void listen(KP_ACT, (e) => editor.onKindAct(e.payload)).catch(() => {});
+  void listen(KP_GEOM, (e) => editor.onKindGeom(e.payload)).catch(() => {});
+  void listen(KP_CLOSED, () => editor.onKindWindowClosed()).catch(() => {});
   // M5-4: トーンパターン検証ページ（devフック ?tones）
   // 320×240等倍相当（1canvas画素=1CSSpx）のスウォッチを全柄ぶん並べ、3DS実機写真と見比べる
   if (import.meta.env.DEV && new URLSearchParams(location.search).has("tones")) {

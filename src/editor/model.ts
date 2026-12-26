@@ -255,6 +255,9 @@ export interface BgmTrack {
   baseSpeedIndex: number;
   /** 表示用のファイル名（external のみ・任意） */
   name?: string;
+  /** V244s: 声の高さ（半音・整数・−12〜+12）。0 と無いのは同じ意味で、作品にもメモリにも鍵を持たない（normPitch）。
+   *  聞くたび・書き出すたびに同じ計算（src/editor/pitch.ts）で変える＝保存した音のバイト列は元のまま */
+  pitch?: number;
 }
 
 /** M5-1: 効果音トラック（コマに配置して鳴らす。スロット無制限） */
@@ -268,6 +271,15 @@ export interface SeTrack {
   /** 0..1 */
   volume: number;
   muted: boolean;
+  /** V244s: 声の高さ（半音・整数・−12〜+12）。0 と無いのは同じ意味で、鍵を持たない（normPitch）。 */
+  pitch?: number;
+}
+
+/** V244s: 声の高さ（半音）の健全化。−12〜+12 の整数で 0 でないものだけを返す。
+ *  0・−0・範囲の外・整数でない・数でない・NaN・無限大・null・文字は undefined（＝鍵ごと落とす。`locked` と同じ作法）。 */
+export function normPitch(v: unknown): number | undefined {
+  if (typeof v !== "number" || !Number.isInteger(v) || v < -12 || v > 12 || v === 0) return undefined;
+  return v;
 }
 
 /** M5-1: プロジェクトの音声一式（v5）。audio 自体が null = 音なし */
@@ -526,6 +538,13 @@ export function sanitizeFolders(p: Project): void {
   }
 }
 
+/** V244s: pitch の鍵を normPitch の答えにそろえる（無効・0 は鍵ごと落とす） */
+function applyPitchKey(t: { pitch?: number }): void {
+  const v = normPitch(t.pitch);
+  if (v === undefined) delete t.pitch;
+  else t.pitch = v;
+}
+
 /**
  * M5-1: 音声一式の健全化（ロード後・取込後に必ず通す）。
  * - 壊れた bgm/se（データ欠損・型不正）は隔離（絵は必ず開ける）
@@ -551,6 +570,7 @@ export function sanitizeAudio(p: Project): void {
             : 0;
         if (typeof b.trimEndMs !== "number" || !isFinite(b.trimEndMs)) b.trimEndMs = null;
         b.syncMode = b.syncMode === "animToAudio" ? "animToAudio" : "audioToAnim";
+        applyPitchKey(b);
         b.baseSpeedIndex =
           typeof b.baseSpeedIndex === "number" &&
           b.baseSpeedIndex >= 0 &&
@@ -573,6 +593,7 @@ export function sanitizeAudio(p: Project): void {
       s.name = typeof s.name === "string" && s.name ? s.name : s.id;
       s.volume = clamp01(s.volume, 1);
       s.muted = s.muted === true;
+      applyPitchKey(s);
       return true;
     });
     if (!a.bgm && a.se.length === 0) p.audio = null;

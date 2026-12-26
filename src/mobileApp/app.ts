@@ -7,6 +7,9 @@
 //   言語を選ぶ画面はモバイルの設定の画面（M-3）
 // - ★V225 (M-2c): 起動するとライブラリ（library/libraryScreen.ts）。仮の一覧（devlist/・V221〜V224）は消した
 // V220 (M-2b-1b・決-18): 画面の土台（色の変数・画面用の書体・文字のツールの書体）。entry.ts からは読まない（v211 [E]）
+import { screenSize } from "./view/screen";
+import { getLang } from "../i18n";
+import { bootLine, errorLine, repeatGate, setDiagExporter, setDiagSink, setDiagBoxEnv } from "./settings/diag";
 import "./mobile.css";
 import "./editor/editor.css";
 import "./editor/phone.css";
@@ -72,14 +75,26 @@ export async function readSettings(port: MobilePort): Promise<Record<string, unk
   return settings;
 }
 
-/** ★確かめ画面の印のビルドだけ: 捕まえていない例外の種類と場所をログへ（英数字と記号だけ・作品名とパスを書かない） */
-function devErrorLog(port: MobilePort): void {
-  const clean = (x: unknown) => String(x ?? "").replace(/[^\x20-\x7e]/g, "?").slice(0, 180);
-  window.addEventListener("error", (e) => void port.logAppend(`[V221 dev] error ${clean(e.message)} @${clean(e.filename?.split("/").pop())}:${e.lineno}:${e.colno}`).catch(() => {}));
-  window.addEventListener("unhandledrejection", (e) => {
-    const r = e.reason as Error | undefined;
-    void port.logAppend(`[V221 dev] rejection ${clean(r?.name)} ${clean(r?.message ?? r)} ${clean(r?.stack?.split("\n")[0])} ${clean(r?.stack?.split("\n")[1])}`).catch(() => {});
+/** ★V245w (A-268): 利用者が書き出して渡す記録の行（印なしのビルドでも残す）。起動・前と裏・捕まえていない例外 */
+function installDiag(port: MobilePort, info: MobileAppInfo): void {
+  const write = (line: string) => void port.logAppend(line).catch(() => {});
+  setDiagSink(write);
+  setDiagExporter((name) => port.logExport(name));
+  let n = 1;
+  try {
+    n = (Number(localStorage.getItem("memoanima.bootCount")) || 0) + 1;
+    localStorage.setItem("memoanima.bootCount", String(n));
+  } catch {
+    // 置けなくても起動は続ける
+  }
+  write(bootLine({ version: info.version, platform: info.os, n, ...screenSize(), dpr: Math.round(window.devicePixelRatio * 100) / 100, lang: getLang(), ua: navigator.userAgent }));
+  const gate = repeatGate(write);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") gate.flush();
+    write(`[app] ${document.visibilityState === "hidden" ? "hidden" : "visible"}`);
   });
+  window.addEventListener("error", (e) => gate.push(errorLine("error", e.error, e.message, e.filename ?? "", e.lineno, e.colno)));
+  window.addEventListener("unhandledrejection", (e) => gate.push(errorLine("rejection", e.reason, "", "", 0, 0)));
 }
 
 export async function startMobileApp(info: MobileAppInfo): Promise<void> {
@@ -104,7 +119,8 @@ export async function startMobileApp(info: MobileAppInfo): Promise<void> {
   const { init, resumed } = await prepareLibrary(port);
   const boot: BootResult = { port, info, init, resumed };
   const root = document.getElementById("app")!;
-  if (__MOBILE_DEVCHECK__) devErrorLog(port);
+  installDiag(port, info);
+  setDiagBoxEnv({ io: async () => (await import("./library/ioSheets")).io(), android: info.os === "android", open: info.os === "android" ? (w) => port.openExternal(w) : undefined });
   if (__MOBILE_DEVCHECK__) {
     const { startDevcheck } = await import("./devcheck/screen");
     await startDevcheck(root, boot);

@@ -27,11 +27,49 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.webkit.ProxyConfig
+import androidx.webkit.ProxyController
+import androidx.webkit.WebViewFeature
 
 class MainActivity : TauriActivity() {
   companion object {
     /** タブレットとして扱う、端末の一番短い辺（dp） */
     const val TABLET_MIN_DP = 600
+
+    // ★V246g: ギャラリーを開くまで、アプリの中の WebView（Chromium）から外へ出る通信を止める。
+    //  WebView は入力欄のある頁を読むと、自動入力の下調べを Google へ送る（content-autofill.googleapis.com・OS の自動入力の設定に関係なく）。
+    //  アプリの画面は端末の中（https://tauri.localhost の差し込み）で通信を使わないので、起動のときに WebView 全体の中継先を行き止まりにし、
+    //  ギャラリーの WebView を作るとき（MAGallery.makeWebIfNeeded）に入れ替える。1 度入れ替えたら、このプロセスの間は全部止める形へ戻さない。入口を閉じた版は入れ替えない
+    // ★V246h: 開いたあとも、下調べの行き先（NET_AUTOFILL_HOST）だけは行き止まりに残す。逆向きの除外＝並べた行き先だけが中継先へ行き、ほかは直につながる
+    private const val NET_DEAD_END = "127.0.0.1:9"
+    private const val NET_AUTOFILL_HOST = "content-autofill.googleapis.com"
+    private const val NET_OPEN_WAIT_MS = 5000L
+    private var netOpened = false
+
+    /** ★V246h: 下調べを止め続けられる WebView か。入口を閉じた版は中継先の差し替えだけ・ギャラリーの入った版は逆向きの除外も要る。
+     *  無い WebView では画面を始めない（onWebViewCreate が頁へ伝え、mobile.html の頭が更新を頼む文を出す） */
+    fun netSupported(): Boolean = WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE) &&
+      (!MA_NEEDS_REVERSE_BYPASS || WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE_REVERSE_BYPASS))
+
+    fun closeNet() {
+      if (netOpened || !WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) return
+      ProxyController.getInstance().setProxyOverride(ProxyConfig.Builder().addProxyRule(NET_DEAD_END).build(), { it.run() }, {})
+    }
+
+    /** ギャラリーが通信を始める前に呼ぶ（主のスレッドから）。入れ替え終えてから then を 1 回だけ（主のスレッドで） */
+    fun openNet(then: () -> Unit) {
+      netOpened = true
+      // ★V246h: 止め続けられない WebView では画面を始めないのでここへは来ない。来たときは何も替えない（全部止めた形があればそのまま）
+      if (!netSupported()) return then()
+      val main = android.os.Handler(android.os.Looper.getMainLooper())
+      var done = false
+      val once = Runnable { if (!done) { done = true; then() } }
+      // ★V246h: 全部止める形から、外れている間を作らずに直に入れ替える（下調べの行き先は、どちらの形でも行き止まり）
+      val only = ProxyConfig.Builder().addProxyRule(NET_DEAD_END).addBypassRule(NET_AUTOFILL_HOST).setReverseBypassEnabled(true).build()
+      ProxyController.getInstance().setProxyOverride(only, { it.run() }, { main.post(once) })
+      // 入れ替え終えた知らせが来ないまま待ち続けない。替わっていなければ読み込みは行き止まりで失敗するだけで、外へは出ない
+      main.postDelayed(once, NET_OPEN_WAIT_MS)
+    }
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -42,6 +80,12 @@ class MainActivity : TauriActivity() {
         backFromFallback()
       }
     })
+    // ★V246h: 止める機能の無い WebView では画面を始めない（確かめ画面の印の版だけ「無い」ふりができる。ふりのときは何も掛けない）
+    val pretend = maPretendNoProxy(this)
+    netMissing = pretend || !netSupported()
+    if (!pretend) closeNet() // ★V246g: 頁を読み始める前に（super.onCreate が画面の WebView を作る）
+    // ★V246h: 起動の記録に、WebView の版と 2 つの印の有る無し（古い端末で止められるかを後から見られるように。端末の外へは出ない）
+    android.util.Log.i("MemoAnima", "[V246h net] webview=${androidx.webkit.WebViewCompat.getCurrentWebViewPackage(this)?.versionName} proxyOverride=${WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)} reverseBypass=${WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE_REVERSE_BYPASS)} missing=$netMissing")
     super.onCreate(savedInstanceState)
     window.decorView.setBackgroundColor(Color.BLACK)
     val content = findViewById<View>(android.R.id.content)
@@ -67,8 +111,39 @@ class MainActivity : TauriActivity() {
   // ★V226: 画面（WebView）。最後の受け手が、画面の受け手（window.__mbAndroidBack）へ渡すのに使う
   private var web: WebView? = null
 
+  // ★V246h: 下調べを止め続けられない（か、そのふり）
+  private var netMissing = false
+
+  /** ★V246h: 頁へ知らせる印（window.__mbNetMissing）。中身は要らない＝あるかどうかだけを mobile.html の頭が見る。R8 で名前が縮んでも JS の名前は変わらない */
+  private class NetMissing
+
   override fun onWebViewCreate(webView: WebView) {
     web = webView
+    // ★V246h: 1 回目の読み込みの前に足す（頁の本体より先に届く。addDocumentStartJavaScript の無い WebView でも効く）
+    if (netMissing) webView.addJavascriptInterface(NetMissing(), "__mbNetMissing")
+    // ★V246 (M-5): アプリの中のギャラリー（別の WebView・橋・ログイン）。Tauri の WebView には画面の JS との口（mbGallery）だけを付ける。
+    //  ギャラリーの WebView はここでは作らない（初めて開いたときに作る＝起動しただけでは通信しない）
+    gallery = MAGallery(this, webView).also { it.attach() }
+  }
+
+  // ★V246: アプリの中のギャラリー（MAGallery.kt）
+  private var gallery: MAGallery? = null
+
+  override fun onTrimMemory(level: Int) {
+    super.onTrimMemory(level)
+    gallery?.onTrim(level)
+  }
+
+  override fun onPause() {
+    super.onPause()
+    gallery?.onPaused()
+  }
+
+  override fun onDestroy() {
+    // ★V246（レビュー 止める-1）: 作り直された古い Activity のギャラリーは動かさない（遅れて返った通信の答えで印を書き戻さない）
+    gallery?.dispose()
+    gallery = null
+    super.onDestroy()
   }
 
   /** 最後の受け手。Activity が作り直されたあと（密度・文字の大きさ・ナビゲーションの形を変えたあと）は、Tauri の受け口（AppPlugin）が
@@ -132,6 +207,7 @@ class MainActivity : TauriActivity() {
   override fun onResume() {
     super.onResume()
     applyBars()
+    gallery?.onResumed()
   }
 
   // ======================= ★V229 (M-4・REQ_mobile_m4_io.md §4): 出し入れ =======================
@@ -242,6 +318,94 @@ class MainActivity : TauriActivity() {
       ioSaveFrom = null
       ioDone(req, org.json.JSONObject.quote("failed"))
     }
+  }
+
+  // ★V246c（A-261）: ギャラリーのページの <input type="file">（WebChromeClient.onShowFileChooser）。出し入れの ioReq・ioKind とは混ぜない別の受け手・別の頼み。
+  //  出し入れの鍵は取らない・永続の許可は取らない・権限は足さない（写真の選択と OS の文書の選択だけ）。結果は頼んだ MAGallery の控えへ 1 回だけ返す
+  private var galleryChoose: ((List<android.net.Uri>?) -> Unit)? = null
+  private var galleryMultiple = false
+
+  /** ページへ渡してよい URI だけ残す（独立のレビュー FIX-1・2）: content だけ（file:// は渡さない）・このアプリ自身の provider（出し入れ・FileProvider）の物は渡さない・複数でない欄には 1 つだけ */
+  private fun galleryUsable(u: android.net.Uri): Boolean {
+    if (u.scheme != "content") return false
+    // ★V246e: content:// の authority は頭に利用者の番号を付けられる（content://0@<パッケージ名>.fileprovider/…）。@ より後ろ（host）と authority の @ より後ろの両方で、
+    //   パッケージ名ちょうど・「<パッケージ名>.」で始まる物（このアプリ自身の provider）は渡さない。別の利用者の媒体（content://10@media/…）は渡す
+    val own = packageName
+    val auth = u.authority ?: ""
+    return listOf(u.host ?: "", auth.substringAfterLast('@')).none { it == own || it.startsWith("$own.") }
+  }
+
+  private fun galleryDeliver(us: List<android.net.Uri>?) {
+    val cb = galleryChoose ?: return
+    galleryChoose = null
+    val ok = (us ?: emptyList()).filter { galleryUsable(it) }.let { if (galleryMultiple) it else it.take(1) }
+    cb(if (ok.isNotEmpty()) ok else null)
+  }
+  private val galleryDocs = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { r ->
+    val uris = mutableListOf<android.net.Uri>()
+    val data = r.data
+    if (r.resultCode == RESULT_OK && data != null) {
+      val clip = data.clipData
+      if (clip != null) for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { uris.add(it) }
+      else data.data?.let { uris.add(it) }
+    }
+    galleryDeliver(uris)
+  }
+  private val galleryPhotoOne = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { u ->
+    galleryDeliver(if (u != null) listOf(u) else null)
+  }
+  private val galleryPhotoMany = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(50)) { us ->
+    galleryDeliver(us)
+  }
+
+  /** ギャラリーのページの欄から選ぶ。画像だけを頼まれたら写真の選択・それ以外は OS の文書の選択（種類は絞らない）。出せなければ false（cb は呼ばない）。前の頼みが残っていれば、先にそちらへ null を返す */
+  fun galleryPick(imageOnly: Boolean, multiple: Boolean, cb: (List<android.net.Uri>?) -> Unit): Boolean {
+    galleryDeliver(null)
+    galleryChoose = cb
+    galleryMultiple = multiple
+    return try {
+      if (imageOnly) {
+        val r = androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly)
+        if (multiple) galleryPhotoMany.launch(r) else galleryPhotoOne.launch(r)
+      } else {
+        galleryDocs.launch(android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT).apply {
+          addCategory(android.content.Intent.CATEGORY_OPENABLE)
+          type = "*/*"
+          putExtra(android.content.Intent.EXTRA_ALLOW_MULTIPLE, multiple)
+        })
+      }
+      true
+    } catch (e: Exception) {
+      galleryChoose = null
+      false
+    }
+  }
+
+  /** ★V246f (部D・A21): 設定から、決まった 3 つのページだけを OS のブラウザで開く。語（terms・privacy・external）を選ぶだけで、URL は引数に取らない。
+   *  アプリからは通信しない（ブラウザを開くだけ）。一覧に無い語・開ける物が無いときは false */
+  // ★R8 が消さないように（ioShare と同じ・JNI からだけ呼ぶ。無いと release では呼んだ所でアプリごと落ちる＝独立のレビュー）
+  @androidx.annotation.Keep
+  @Suppress("unused")
+  fun openExternal(which: String): Boolean {
+    val url = when (which) {
+      "terms" -> "https://gallery.memoanima.com/terms"
+      "privacy" -> "https://gallery.memoanima.com/privacy"
+      "external" -> "https://gallery.memoanima.com/gaibusoushin"
+      else -> return false
+    }
+    return try {
+      val i = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+      i.addCategory(android.content.Intent.CATEGORY_BROWSABLE)
+      startActivity(i)
+      true
+    } catch (e: Exception) {
+      false
+    }
+  }
+
+  /** 頼んだ側が先に終えた（隠した・WebView を捨てた・破棄した）。選ぶ画面の結果が後から来ても、もう誰にも返さない */
+  fun galleryPickDrop() {
+    galleryChoose = null
   }
 
   /** 選ぶ（Rust から）: works・image・audio は ACTION_OPEN_DOCUMENT（複数可）・photo は写真の選択（権限なし） */
@@ -373,6 +537,12 @@ class MainActivity : TauriActivity() {
   /** ★受け取り（VIEW・SEND・SEND_MULTIPLE）。同じ intent を 2 回扱わない（印の extra を付ける＝Activity の作り直しで 2 回にならない） */
   private fun ioHandleIntent(i: android.content.Intent?) {
     if (i == null || i.getBooleanExtra("memoanima.io.handled", false)) return
+    // ★V246: ギャラリーのログインの戻り（com.arcana.memoanima:/auth）は受け取りの道へ回さない（アプリを閉じていたあとの戻りは、待っているログインが無いので捨てる）
+    if (i.action == android.content.Intent.ACTION_VIEW && i.data?.scheme.equals("com.arcana.memoanima", ignoreCase = true)) {
+      gallery?.handleAuthIntent(i)
+      i.putExtra("memoanima.io.handled", true)
+      return
+    }
     val uris = mutableListOf<android.net.Uri>()
     when (i.action) {
       android.content.Intent.ACTION_VIEW -> i.data?.let { uris.add(it) }
@@ -398,7 +568,7 @@ class MainActivity : TauriActivity() {
   override fun onNewIntent(intent: android.content.Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
-    ioHandleIntent(intent)
+    ioHandleIntent(intent) // ★V246: ログインの戻りはここ（ioHandleIntent の頭）でギャラリーへ渡る
   }
 
   override fun onSaveInstanceState(outState: Bundle) {

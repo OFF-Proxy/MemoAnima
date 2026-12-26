@@ -83,8 +83,9 @@
 //   修飾キー＋クリックのコマンド・右クリックの決まり・ホイール・カーソルとモードの札・取りこぼしの自己修復・入力の診断ログ）・
 //   表示の変換（clientToPixelF）・キーボードとコマンドの表（決-10）・保存とオートセーブの段取り（決-11）・PC の設定の読み書き。
 
-import { Project, LayerDef, LayerFolder, IndexBuf, W, H, PIXELS, FPS_TABLE, PenTexture, ensureColor, allocIndexBuf, copyIndexBuf, promoteTo16, newLayerId, newFolderId, makeEmptyFrame, cloneFrame, conformFrameWidth, UGO_COLORS, DEFAULT_PALETTE, effectiveLayerStates, ancestorLocked, relinkShared, projectBytes, newSeId, sanitizeAudio, projectFaces, loadWallFaces, LOAD_WALL_BYTES } from "../model";
+import { Project, LayerDef, LayerFolder, IndexBuf, W, H, PIXELS, FPS_TABLE, PenTexture, ensureColor, allocIndexBuf, copyIndexBuf, promoteTo16, newLayerId, newFolderId, makeEmptyFrame, cloneFrame, conformFrameWidth, UGO_COLORS, DEFAULT_PALETTE, effectiveLayerStates, ancestorLocked, relinkShared, projectBytes, newSeId, sanitizeAudio, normPitch, projectFaces, loadWallFaces, LOAD_WALL_BYTES } from "../model";
 import { flattenIndexFrame, compositeFrame, type OnionDir } from "../render";
+import { sourceHoles } from "../imageConvert";
 import { playStartFrame } from "../playStart";
 import { PlayClock, startTimeOf, type PlayHost, type PlayPaused, type BgmPlan } from "../playClock";
 import { colorSlots, scanColorUse, colorDeleteVerdict, scanAllColorUse, allColorVerdict } from "../colorUsage";
@@ -1552,12 +1553,12 @@ export class EditorCore<CB extends CoreCallbacks = CoreCallbacks, CV = unknown> 
     return this.project.audio?.se.find((s) => s.id === id);
   }
 
-  /** SEトラック追加（外部ファイル。M5-2でマイク録音を追加予定） */
-  protected addSeTrack(picked: { bytes: Uint8Array; mime: string; name: string }) {
+  /** SEトラック追加（外部ファイル。V244s: source を渡せる＝録った音は "mic"・既定は今までの "external"） */
+  protected addSeTrack(picked: { bytes: Uint8Array; mime: string; name: string }, source: SeTrack["source"] = "external") {
     const track: SeTrack = {
       id: newSeId(this.project),
       name: picked.name.replace(/\.[^.]+$/, "") || "SE",
-      source: "external",
+      source,
       mime: picked.mime,
       data: picked.bytes,
       volume: 1,
@@ -1684,6 +1685,34 @@ export class EditorCore<CB extends CoreCallbacks = CoreCallbacks, CV = unknown> 
     });
     t.name = name;
     this.afterSeChange();
+  }
+
+  /** V244s: 効果音の声の高さ（半音・整数・−12〜+12）を変える。取り消せる・同じ値なら何もしない（renameSeTrack と同じ形）。
+   *  0・範囲の外・整数でない値は「高さ無し」（鍵ごと落とす）。保存した音のバイト列は変えない（聞くたび・書き出すたびに同じ計算で変える） */
+  protected setSeTrackPitch(id: string, pitch: number | undefined) {
+    const t = this.seById(id);
+    const to = normPitch(pitch);
+    if (!t || normPitch(t.pitch) === to) return;
+    const from = normPitch(t.pitch);
+    const self = this;
+    const put = (v: number | undefined) => {
+      const cur = self.seById(id);
+      if (!cur) return;
+      if (v === undefined) delete cur.pitch;
+      else cur.pitch = v;
+      self.afterSeChange();
+    };
+    this.history.push({
+      colorRefs: NO_COLOR_REFS,
+      label: "SE声の高さ",
+      undo() {
+        put(from);
+      },
+      redo() {
+        put(to);
+      },
+    });
+    put(to);
   }
 
   /** 選択コマへの配置トグル（全コマ配置済みなら解除・そうでなければ全コマへ配置。履歴1件） */
@@ -3706,10 +3735,11 @@ export class EditorCore<CB extends CoreCallbacks = CoreCallbacks, CV = unknown> 
     }
     // ② 昇格後の幅でバッファ確保 → remap（index0=透明は FloatBuf の透明と同義）
     const data = allocIndexBuf(this.project);
+    const holes = sourceHoles(src.frames[0]); // V251a (A-277): 元が透明だった所は紙の色でも塗らない
     for (let i = 0; i < PIXELS; i++) {
       const si = srcBuf[i] as number;
       if (si > 0) data[i] = map.get(si) ?? 0; // 紙色一致（透過ON）は 0
-      else data[i] = paperIdx; // 透過ON時は 0 のまま
+      else data[i] = holes?.[i] ? 0 : paperIdx; // 透過ON時は 0 のまま
     }
     // ③ 浮動＋変形モード（pasteClipboard と同一の状態遷移）
     this.floatBuf = { w: W, h: H, ox: 0, oy: 0, data };
@@ -3793,10 +3823,11 @@ export class EditorCore<CB extends CoreCallbacks = CoreCallbacks, CV = unknown> 
       const nf = makeEmptyFrame(this.project, curPaper);
       const data = nf.layers[activeId] ?? allocIndexBuf(this.project);
       const sb = sf.layers["L1"];
+      const holes = sourceHoles(sf); // V251a (A-277): 1枚版と同じ
       for (let i = 0; i < PIXELS; i++) {
         const si = sb[i] as number;
         if (si > 0) data[i] = map.get(si) ?? 0;
-        else data[i] = paperIdx; // 透過ONは 0 のまま＝紙が透ける（1枚版と同じ）
+        else data[i] = holes?.[i] ? 0 : paperIdx; // 透過ONは 0 のまま＝紙が透ける（1枚版と同じ）
       }
       nf.layers[activeId] = data;
       return nf;
@@ -4909,6 +4940,41 @@ export class EditorCore<CB extends CoreCallbacks = CoreCallbacks, CV = unknown> 
     this.afterStructuralChange();
   }
 
+  /** V251a (A-281): いまのコマの紙の色（透明も）を、番号の並びのコマ全部へ。取り消し 1 回で全部戻る。
+   *  紙の色はコマの属性で画素ではないので、眠っているコマは起こさない。コマの順が変わっても別のコマを変えないように、
+   *  番号でなくコマそのものを控える。色の番号は前の色も全部申告する（［整理］で消されない）。変わるコマが無ければ履歴を積まない */
+  protected applyPaperToFrames(indices: number[]) {
+    const p = this.project;
+    const cur = p.frames[this.frameIndex];
+    if (!cur) return;
+    const paper = cur.paper;
+    const changed: { frame: Frame; old: number }[] = [];
+    for (const i of indices) {
+      const f = p.frames[i];
+      if (f && f.paper !== paper) changed.push({ frame: f, old: f.paper });
+    }
+    if (changed.length === 0) {
+      this.cb.toast(t("ed.color.paper.bulk.same.toast"));
+      return;
+    }
+    const olds = [...new Set(changed.map((c) => c.old))];
+    const self = this;
+    const apply = (value: (c: { frame: Frame; old: number }) => number) => {
+      for (const c of changed) c.frame.paper = value(c);
+      self.dirty = true;
+      self.renderCanvas();
+      self.repaintFilmLayers(); // コマの絵は見えている所だけ（PC）
+    };
+    this.history.push({
+      colorRefs: () => ({ papers: [paper, ...olds] }),
+      label: "紙色",
+      undo: () => apply((c) => c.old),
+      redo: () => apply(() => paper),
+    });
+    apply(() => paper);
+    this.cb.toast(t("ed.color.paper.bulk.done.toast", { count: changed.length }));
+  }
+
   protected copyPrevFrame() {
     if (this.frameIndex === 0) {
       this.cb.toast(t("ed.tl.copyPrev.noSource.toast"));
@@ -5084,26 +5150,132 @@ export class EditorCore<CB extends CoreCallbacks = CoreCallbacks, CV = unknown> 
       await wakeFrame(p, fr, "read");
       if (this.project !== p || !this.mounted || this.frameIndex !== fi) return;
     }
+    const clip = this.makeLayerClipNow(fi);
+    if (!clip) return;
+    this.keepLayerClip(clip);
+    if (clip.kind === "folder")
+      this.cb.toast(t("ed.layerclip.copiedFolder.toast", { folder: clip.name, count: clip.items.length, frame: fi + 1 }));
+    else this.cb.toast(t("ed.layerclip.copied.toast", { layer: clip.name, frame: fi + 1 }));
+  }
+
+  /** V251a: 選んでいるレイヤー（フォルダ）の、コマ `fi` の控えを作る（コピーと切り取りで同じ中身）。作れなければ null
+   *  （フォルダが空なら知らせる）。★眠っているコマは呼ぶ側が先に起こす */
+  private makeLayerClipNow(fi: number): LayerClip | null {
+    const p = this.project;
     const folder = this.selectedFolderId ? this.folderById(this.selectedFolderId) : undefined;
-    let clip: LayerClip | null;
     if (folder) {
-      clip = copyFolderClip(p, fi, folder.id);
-      if (!clip) return;
+      const clip = copyFolderClip(p, fi, folder.id);
+      if (!clip) return null;
       if (clip.items.length === 0) {
         this.cb.toast(t("ed.layerclip.folderEmpty.toast", { folder: folder.name }));
-        return;
+        return null;
       }
-    } else {
-      clip = copyLayerClip(p, fi, this.activeLayerId);
-      if (!clip) return;
+      return clip;
     }
+    return copyLayerClip(p, fi, this.activeLayerId);
+  }
+
+  /** V251a: 控えを持ち、貼り付けのボタンを合わせる */
+  private keepLayerClip(clip: LayerClip) {
     this.layerClip = clip;
     this.lastCopy = "layer"; // V199: Ctrl+V は最後にコピーしたほう
     this.updateLayerClipButtons();
     this.revealLayerClip(); // M11-19: 貼り付けボタン列が画面外に押し出されていても見えるように
+  }
+
+  /** V251a (A-281): レイヤーの切り取り＝今のコピーと同じ控えを作ってから、いまのコマの**控えに入ったレイヤーの絵だけ**を消す
+   *  （レイヤーは残る・範囲の選択は見ない＝コピーと同じ）。ロックがあれば何も消さない・控えが作れなければ消さない・
+   *  絵が空なら何もしない・📌 全コマ共通レイヤーは全コマから消えるので「消す」と同じ確認を出す。取り消し 1 回で絵が戻る */
+  protected async cutLayerFrame() {
+    if (this.xformGuard()) return; // コピーと同じ関所（変形・四隅・貼り付けの途中）
+    if (this.playing) this.stopPlayback();
+    const p = this.project;
+    const fi = this.frameIndex;
+    const fr = p.frames[fi];
+    if (!fr) return;
+    const folderId = this.selectedFolderId;
+    const layerId = this.activeLayerId;
+    const folder = folderId ? this.folderById(folderId) : undefined;
+    // ロックがあれば何も消さない（控えも作らない）。待ったあとにも同じ関所を通す（待つ間にロックされることがある）
+    const lockedNow = () => {
+      if (!folder) return this.lockGuard(layerId);
+      const members = p.layerDefs.filter((ld) => this.ancestorChain(ld.parent).includes(folder.id));
+      if (!members.some((ld) => this.isLayerLocked(ld.id))) return false;
+      this.cb.toast(t("ed.layerclip.cut.folderLocked.toast"));
+      return true;
+    };
+    if (lockedNow()) return;
+    // 起こしたり確かめたりしている間に、作品・コマ・選んだレイヤーが変わったら何もしない
+    const same = () =>
+      this.project === p && this.mounted && this.frameIndex === fi && p.frames[fi] === fr && this.selectedFolderId === folderId && this.activeLayerId === layerId;
+    if (frameHasAsleep(fr)) {
+      await wakeFrame(p, fr, "write"); // 書くので「書く」で起こす
+      if (!same()) return;
+    }
+    let clip = this.makeLayerClipNow(fi);
+    if (!clip) {
+      // 控えが作れなければ消さない（このコマにそのレイヤーの絵の入れ物が無いときは、空と同じに知らせる）
+      if (!folder && !fr.layers[layerId]) this.cb.toast(t("ed.layerclip.cut.nothing.toast"));
+      return;
+    }
+    if (!clipHasInk(clip)) {
+      this.cb.toast(t("ed.layerclip.cut.nothing.toast"));
+      return;
+    }
+    const sharedIds = new Set(p.layerDefs.filter((ld) => ld.shared === true).map((ld) => ld.id));
+    const inked = (c: LayerClip) =>
+      (c.kind === "folder" ? c.items.map((i) => ({ id: i.layerId, buf: i.buf })) : [{ id: c.layerId, buf: c.buf }]).filter((x) => x.buf.some((v) => v !== 0));
+    const sharedInked = inked(clip).filter((x) => sharedIds.has(x.id));
+    if (sharedInked.length > 0) {
+      const ok = await this.confirmWithSkip(
+        "clearFrame",
+        clip.kind === "folder"
+          ? t("ed.layerclip.cut.sharedFolder.msg", { folder: clip.name, count: sharedInked.length })
+          : t("ed.layerclip.cut.shared.msg", { layer: clip.name })
+      );
+      if (!ok || !same()) return;
+      if (frameHasAsleep(fr)) {
+        await wakeFrame(p, fr, "write");
+        if (!same()) return;
+      }
+      clip = this.makeLayerClipNow(fi);
+      if (!clip) return;
+    }
+    if (lockedNow()) return; // ここから先は待たない＝このロックの答えで消す
+    const ids = clip.kind === "folder" ? clip.items.map((i) => i.layerId) : [clip.layerId];
+    const before: Record<string, IndexBuf> = {};
+    const after: Record<string, IndexBuf> = {};
+    // ★取り消し用の写しを全部そろえてから消す（途中で失敗して、戻せない形で消えないように）
+    for (const id of ids) {
+      const buf = fr.layers[id];
+      if (!buf || !buf.some((v) => v !== 0)) continue;
+      before[id] = copyIndexBuf(buf);
+      const empty = copyIndexBuf(buf);
+      empty.fill(0);
+      after[id] = empty;
+    }
+    if (Object.keys(before).length === 0) return;
+    const self = this;
+    const shared = Object.keys(before).some((id) => sharedIds.has(id));
+    const repaint = () => {
+      self.dirty = true;
+      self.renderCanvas();
+      if (shared) self.repaintFilmLayers();
+      else {
+        const k = self.project.frames.indexOf(fr);
+        if (k >= 0) self.paintFilmThumb(k);
+      }
+    };
+    const entry = multiBufferChangeEntry("切り取り", (id) => fr.layers[id] ?? null, before, after, repaint);
+    entry.prepare = () => wakeFrame(this.project, fr, "write");
+    // ★取り消しの段を積んでから消す（このあとの画面の更新が失敗しても、絵は「消える前」か「取り消せる形」のどちらか）
+    this.history.push(entry);
+    for (const id of Object.keys(after)) fr.layers[id]!.fill(0);
+    this.keepLayerClip(clip);
+    repaint();
     if (clip.kind === "folder")
-      this.cb.toast(t("ed.layerclip.copiedFolder.toast", { folder: clip.name, count: clip.items.length, frame: fi + 1 }));
-    else this.cb.toast(t("ed.layerclip.copied.toast", { layer: clip.name, frame: fi + 1 }));
+      this.cb.toast(t("ed.layerclip.cut.folder.toast", { folder: clip.name, count: clip.items.length, frame: fi + 1 }));
+    else this.cb.toast(t("ed.layerclip.cut.toast", { layer: clip.name, frame: fi + 1 }));
   }
 
   /** 控えを**置き換え**で書き込む（8/16bit 整合: dst が 16bit・src が 8bit でも .set は値を保つ。
@@ -8405,6 +8577,9 @@ export class EditorCore<CB extends CoreCallbacks = CoreCallbacks, CV = unknown> 
       // M11-15: レイヤーのコピー＆ペースト
       case "layer.copy":
         void this.copyLayerFrame();
+        return true;
+      case "layer.cut": // V251a (A-281)
+        void this.cutLayerFrame();
         return true;
       case "layer.paste":
         void this.pasteLayerFrame();

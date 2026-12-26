@@ -2609,6 +2609,1439 @@ pub fn save_thumb(lib_root: &str, hash: &str, png: &[u8]) -> Result<(), String> 
     fs::write(&p, png).map_err(|e| format!("サムネイル保存失敗: {e}"))
 }
 
+// ★V257a(sync-dev) ここから（この塊を抜くと B7 の字と同じ＝scripts/gate_baseline.ts が見る・scripts/v257a_undo.ts）
+/// V257a: 同期の口（Cargo の機能の印 `sync-dev` の内側だけ・製品に入らない）。
+/// 中身の置き換え・名前の変更・戻せる削除は、どれも `lock_lib` の中で**今の中身の SHA-256 が渡したものと同じときだけ**行う。
+/// 違えば何もせず [`syncops::Refused`] の語を返す。断りの字にパスは入れない。
+#[cfg(feature = "sync-dev")]
+pub mod syncops {
+    use super::*;
+
+    /// 戻せる削除の置き場（設定のフォルダの中）
+    pub const TRASH_DIR: &str = "sync-trash";
+    /// 片付けるまでの日数（[`clean_trash`] はまだ呼ばない）
+    pub const TRASH_KEEP_DAYS: u64 = 30;
+    const TRASH_INDEX: &str = "index.json";
+
+    /// 断りの語
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum Refused {
+        /// 今の中身が、渡したハッシュと違う
+        Changed,
+        /// 作品（退避の物）が無い
+        Missing,
+        /// 名前が使えない・ライブラリの外
+        Outside,
+        /// リンク（シンボリックリンク・ジャンクション）
+        Link,
+        /// 読み取り専用（利用者が守っている物は置き換えない・退避しない）
+        ReadOnly,
+        /// 空いている名前が無い
+        Taken,
+        /// そのほかの失敗
+        Io(String),
+    }
+    impl Refused {
+        pub fn word(&self) -> &str {
+            match self {
+                Refused::Changed => "changed",
+                Refused::Missing => "missing",
+                Refused::Outside => "outside",
+                Refused::Link => "link",
+                Refused::ReadOnly => "readonly",
+                Refused::Taken => "taken",
+                Refused::Io(_) => "io",
+            }
+        }
+    }
+    fn io(e: std::io::Error) -> Refused {
+        Refused::Io(e.kind().to_string())
+    }
+
+    /// 退避した物 1 つ
+    #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+    pub struct TrashItem {
+        pub id: String,
+        pub album: String,
+        pub file: String,
+        /// 退避した時刻（UNIX 秒）
+        pub at: u64,
+        /// ライブラリの表示順（戻すときに付け直す）
+        #[serde(default)]
+        pub order: Option<u32>,
+    }
+    #[derive(Debug, Default, Serialize, Deserialize)]
+    struct TrashIndex {
+        items: Vec<TrashItem>,
+    }
+
+    /// 1 手の差し込み口（本物は [`real`]。試験が「途中で落ちる」「別のドライブ」「消せない」を差し込む）
+    pub(super) struct Steps<'a> {
+        /// 段の名前（試験が割り込む・落とす）
+        pub at: &'a dyn Fn(&str),
+        /// 名前替え（宛先が在れば断る）
+        pub rename: &'a dyn Fn(&Path, &Path) -> std::io::Result<()>,
+        /// 写したあとの元の消し
+        pub remove: &'a dyn Fn(&Path) -> std::io::Result<()>,
+    }
+    pub(super) fn real<R>(f: impl FnOnce(&Steps) -> R) -> R {
+        f(&Steps { at: &|_| {}, rename: &rename_new, remove: &|p| fs::remove_file(p) })
+    }
+
+    /// 宛先を置き換えない名前替え。大文字と小文字だけの違い（同じ物）は替える。小文字にして比べると別の物を同じと
+    /// 取り違える（`İ` と `i̇`）ので、同じ物かは OS に任せる
+    pub(super) fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
+        match move_noreplace(from, to) {
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => link_then_remove(from, to),
+            r => r,
+        }
+    }
+
+    /// Windows のほか: ハードリンクは宛先が在れば断る。作れない置き場（Android・FAT）は、在るかを見てから名前替え
+    fn link_then_remove(from: &Path, to: &Path) -> std::io::Result<()> {
+        use std::io::ErrorKind::{AlreadyExists, CrossesDevices};
+        if same_file(from, to) {
+            return fs::rename(from, to);
+        }
+        match fs::hard_link(from, to) {
+            Ok(()) => fs::remove_file(from).inspect_err(|_| {
+                let _ = fs::remove_file(to);
+            }),
+            Err(e) if matches!(e.kind(), AlreadyExists | CrossesDevices) => Err(e),
+            Err(_) if path_taken(to) => Err(AlreadyExists.into()),
+            Err(_) => fs::rename(from, to),
+        }
+    }
+
+    #[cfg(unix)]
+    fn same_file(a: &Path, b: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        matches!((fs::symlink_metadata(a), fs::symlink_metadata(b)), (Ok(x), Ok(y)) if x.dev() == y.dev() && x.ino() == y.ino())
+    }
+    #[cfg(not(unix))]
+    fn same_file(_: &Path, _: &Path) -> bool {
+        false
+    }
+
+    /// 一時の名前（毎回違う。前に置かれた物と重ならない）
+    fn unique(p: &Path, ext: &str) -> PathBuf {
+        with_suffix(p, &format!(".{}-{}.{ext}", std::process::id(), TMP_COUNTER.fetch_add(1, Ordering::SeqCst)))
+    }
+
+    /// 名前を付けたことも書き切る（フォルダを開けるのは unix だけ）
+    fn sync_dir(of: &Path) {
+        #[cfg(unix)]
+        if let Some(d) = of.parent().and_then(|d| fs::File::open(d).ok()) {
+            let _ = d.sync_all();
+        }
+        #[cfg(not(unix))]
+        let _ = of;
+    }
+
+    pub fn sha256_file(p: &Path) -> std::io::Result<String> {
+        let mut f = fs::File::open(p)?;
+        let mut h = Sha256::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = f.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            h.update(&buf[..n]);
+        }
+        Ok(format!("{:x}", h.finalize()))
+    }
+
+    fn expect_sha(p: &Path, expect: &str) -> Result<(), Refused> {
+        if sha256_file(p).map_err(io)? == expect {
+            Ok(())
+        } else {
+            Err(Refused::Changed)
+        }
+    }
+
+    fn writable(p: &Path) -> Result<(), Refused> {
+        if fs::metadata(p).map_err(io)?.permissions().readonly() {
+            Err(Refused::ReadOnly)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// そのまま使えるアルバム名（区切り・`..`・点で始まる名前は使わない）
+    fn clean_album(a: &str) -> bool {
+        !a.is_empty() && validate_album(a).is_ok_and(|s| s == a)
+    }
+    fn clean_file(f: &str) -> bool {
+        !f.starts_with('.') && sanitize_component(f) == f && Path::new(f).extension().and_then(|e| e.to_str()).is_some_and(is_project_ext)
+    }
+    fn stem_ext(file: &str) -> (String, String) {
+        let p = Path::new(file);
+        let s = p.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+        let e = p.extension().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+        (s, e)
+    }
+
+    fn lib_dir(lib_root: &str) -> Result<PathBuf, Refused> {
+        let lib = Path::new(lib_root);
+        if lib_root.is_empty() || !lib.is_dir() {
+            return Err(Refused::Io("ライブラリフォルダが見つかりません".into()));
+        }
+        Ok(lib.to_path_buf())
+    }
+
+    /// `dir` が辿ってもライブラリの中にあるか
+    fn inside(lib: &Path, dir: &Path) -> Result<(), Refused> {
+        let lib_c = lib.canonicalize().map_err(io)?;
+        if dir.canonicalize().map_err(io)?.starts_with(&lib_c) {
+            Ok(())
+        } else {
+            Err(Refused::Outside)
+        }
+    }
+
+    /// ライブラリの下の 1 段のアルバムの作品（名前はそのまま使える字だけ・リンクでない・ファイル）
+    fn locate(lib_root: &str, album: &str, file: &str) -> Result<(PathBuf, PathBuf, PathBuf), Refused> {
+        let lib = lib_dir(lib_root)?;
+        if !clean_album(album) || !clean_file(file) {
+            return Err(Refused::Outside);
+        }
+        let dir = lib.join(album);
+        let cur = dir.join(file);
+        if is_link(&dir) || is_link(&cur) {
+            return Err(Refused::Link);
+        }
+        if !cur.is_file() {
+            return Err(Refused::Missing);
+        }
+        inside(&lib, &cur)?;
+        Ok((lib, dir, cur))
+    }
+
+    /// `title.ext`・`title (2).ext` … の空いている名前（本体・控え・`.gz` のどれも無い）。`cur`（同じアルバムの今の名前）は
+    /// 自分なので空きと数える
+    fn free_name(dir: &Path, cur: Option<&str>, title: &str, ext: &str) -> Result<String, Refused> {
+        let exact = |name: &str| -> Result<bool, Refused> {
+            for e in fs::read_dir(dir).map_err(io)? {
+                if e.map_err(io)?.file_name().to_str() == Some(name) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        for k in 1..=NEXT_FREE_MAX {
+            let name = if k == 1 { format!("{title}.{ext}") } else { format!("{title} ({k}).{ext}") };
+            if cur == Some(name.as_str()) {
+                return Ok(name);
+            }
+            if cur.is_some_and(|c| c.to_lowercase() == name.to_lowercase()) {
+                // 大文字と小文字だけの違い: そのとおりの名前の別の物（区別する置き場）が無ければ使える
+                if !exact(&name)? && !exact(&format!("{name}.bak"))? && !exact(&format!("{name}{GZ_SUFFIX}"))? {
+                    return Ok(name);
+                }
+                continue;
+            }
+            if name_status(&dir.join(&name), None) == NameStatus::Free {
+                return Ok(name);
+            }
+        }
+        Err(Refused::Taken)
+    }
+
+    // ---------------- 1 中身を置き換える ----------------
+
+    /// 中身を `src` の中身に置き換える（`.animemo` も名前はそのまま）。控えの作り方は今の保存と同じ（`commit_replace`＝
+    /// 前の中身は `<名前>.bak`）。古い絵のサムネは捨てる（ライブラリの画面があとで作り直す）
+    pub fn replace_if(lib_root: &str, album: &str, file: &str, src: &Path, expect: &str) -> Result<(), Refused> {
+        real(|s| replace_if_with(lib_root, album, file, src, expect, s))
+    }
+
+    pub(super) fn replace_if_with(lib_root: &str, album: &str, file: &str, src: &Path, expect: &str, s: &Steps) -> Result<(), Refused> {
+        let _guard = lock_lib();
+        let (_, dir, cur) = locate(lib_root, album, file)?;
+        writable(&cur)?;
+        expect_sha(&cur, expect)?;
+        (s.at)("checked");
+        let want = sha256_file(src).map_err(io)?;
+        let tmp = dir.join(format!("{file}.{}-{}.tmp", now_unix(), TMP_COUNTER.fetch_add(1, Ordering::SeqCst)));
+        let written = (|| {
+            write_project_tmp(&tmp, &ProjectSource::File(src)).map_err(io)?;
+            if sha256_file(&tmp).map_err(io)? != want {
+                return Err(Refused::Io("写した中身が違います".into()));
+            }
+            (s.at)("written");
+            // ロックの外の道具が、写している間に書き換えることがある。入れ替える直前にもう一度確かめる
+            expect_sha(&cur, expect)?;
+            commit_replace(&dir, &cur, &tmp).map_err(Refused::Io)
+        })();
+        if written.is_err() {
+            remove_tmp(&tmp);
+        }
+        written?;
+        (s.at)("committed");
+        if sha256_file(&cur).ok().as_deref() != Some(want.as_str()) {
+            return Err(Refused::Io(rollback_to_bak(&dir, &cur, "中身が違います")));
+        }
+        let _ = fs::remove_file(with_suffix(&cur, ".png"));
+        Ok(())
+    }
+
+    // ---------------- 2 名前を変える ----------------
+
+    /// 作品の名前を替える（大文字と小文字だけの違いも）。`new_album` が空でなければそのアルバムへ移す。置き換えはしない
+    /// （同じ名前があれば「名前 (2)」）。付属の絵・控え・表示順の鍵は、作品の移動（`move_project`）と同じ順で付いていく。
+    /// 返りは (アルバム, ファイル名)
+    pub fn rename_if(lib_root: &str, album: &str, file: &str, new_album: &str, new_title: &str, expect: &str) -> Result<(String, String), Refused> {
+        real(|s| rename_if_with(lib_root, album, file, new_album, new_title, expect, s))
+    }
+
+    pub(super) fn rename_if_with(
+        lib_root: &str,
+        album: &str,
+        file: &str,
+        new_album: &str,
+        new_title: &str,
+        expect: &str,
+        s: &Steps,
+    ) -> Result<(String, String), Refused> {
+        let _guard = lock_lib();
+        let (lib, dir, cur) = locate(lib_root, album, file)?;
+        expect_sha(&cur, expect)?;
+        (s.at)("checked");
+        let to_album = if new_album.is_empty() { album } else { new_album };
+        if !clean_album(to_album) {
+            return Err(Refused::Outside);
+        }
+        let (stem, ext) = stem_ext(file);
+        let title = if new_title.is_empty() { stem } else { sanitize_component(new_title) };
+        if title.starts_with('.') {
+            return Err(Refused::Outside);
+        }
+        let to_dir = lib.join(to_album);
+        if is_link(&to_dir) {
+            return Err(Refused::Link);
+        }
+        fs::create_dir_all(&to_dir).map_err(io)?;
+        inside(&lib, &to_dir)?;
+        let same_dir = to_dir.canonicalize().map_err(io)? == dir.canonicalize().map_err(io)?;
+        let to_name = free_name(&to_dir, same_dir.then_some(file), &title, &ext)?;
+        if same_dir && to_name == file {
+            return Ok((album.to_string(), file.to_string()));
+        }
+        let to = to_dir.join(&to_name);
+        (s.at)("named");
+        let mut done: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut failed = None;
+        for (suffix, step) in [("", "body"), (".png", "thumb"), (".bak", "bak")] {
+            let (from, dest) = (with_suffix(&cur, suffix), with_suffix(&to, suffix));
+            if !suffix.is_empty() && !path_taken(&from) {
+                continue;
+            }
+            // サムネは作り直せる物なので、残っていた同じ名前の絵は置き換えてよい
+            let r = if suffix == ".png" { fs::rename(&from, &dest) } else { (s.rename)(&from, &dest) };
+            if let Err(e) = r {
+                failed = Some(io(e));
+                break;
+            }
+            done.push((from, dest));
+            // 確かめたあとに外の道具が書き換えることがある。移した物が渡された中身でなければ、戻して何もしない
+            if suffix.is_empty() {
+                if let Err(e) = expect_sha(&to, expect) {
+                    failed = Some(e);
+                    break;
+                }
+            }
+            (s.at)(step);
+        }
+        if let Some(e) = failed {
+            for (a, b) in done.iter().rev() {
+                let _ = (s.rename)(b, a);
+            }
+            return Err(e);
+        }
+        let mut index = load_index(&lib).map_err(Refused::Io)?;
+        let old_key = format!("{album}/{file}");
+        let new_key = format!("{to_album}/{to_name}");
+        let old_order = index.project_order.remove(&old_key);
+        let had_stale = index.project_order.remove(&new_key).is_some();
+        if let Some(v) = old_order {
+            index.project_order.insert(new_key, v);
+        }
+        if old_order.is_some() || had_stale {
+            save_index(&lib, &index).map_err(Refused::Io)?;
+        }
+        Ok((to_album.to_string(), to_name))
+    }
+
+    // ---------------- 3 戻せる削除 ----------------
+
+    fn clean_id(id: &str) -> bool {
+        !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+    }
+
+    /// 置き場の中の道は、どの段もリンクでない（リンクを辿って外の物を動かさない）
+    fn plain_below(root: &Path, p: &Path) -> Result<(), Refused> {
+        if is_link(root) {
+            return Err(Refused::Link);
+        }
+        refuse_link_below(root, p).map_err(|_| Refused::Link)
+    }
+
+    /// 索引が無い・壊れているときは、置き場の中身から作り直す（`<番号>/<アルバム>/<作品>`）。時刻は今にする（早く片付けない）
+    fn rebuild_trash(root: &Path) -> TrashIndex {
+        let mut items = Vec::new();
+        for d in fs::read_dir(root).into_iter().flatten().flatten() {
+            let id = d.file_name().to_string_lossy().to_string();
+            if !clean_id(&id) || !d.path().is_dir() || is_link(&d.path()) {
+                continue;
+            }
+            for a in fs::read_dir(d.path()).into_iter().flatten().flatten() {
+                let album = a.file_name().to_string_lossy().to_string();
+                if is_link(&a.path()) {
+                    continue;
+                }
+                let mut files: Vec<String> = fs::read_dir(a.path())
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter(|e| !is_link(&e.path()))
+                    .map(|e| e.file_name().to_string_lossy().to_string())
+                    .map(|n| n.strip_suffix(".bak").map(str::to_string).unwrap_or(n))
+                    .filter(|n| clean_file(n))
+                    .collect();
+                files.sort();
+                files.dedup();
+                for file in files {
+                    items.push(TrashItem { id: id.clone(), album: album.clone(), file, at: now_unix(), order: None });
+                }
+            }
+        }
+        items.sort_by(|a, b| a.id.cmp(&b.id));
+        TrashIndex { items }
+    }
+
+    fn load_trash(root: &Path) -> Result<TrashIndex, Refused> {
+        let p = root.join(TRASH_INDEX);
+        match fs::read_to_string(&p) {
+            Ok(s) => Ok(serde_json::from_str(&s).unwrap_or_else(|_| {
+                let _ = fs::rename(&p, root.join(format!("{TRASH_INDEX}.broken")));
+                rebuild_trash(root)
+            })),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(rebuild_trash(root)),
+            Err(e) => Err(io(e)),
+        }
+    }
+
+    fn save_trash(root: &Path, t: &TrashIndex) -> Result<(), Refused> {
+        let s = serde_json::to_string_pretty(t).map_err(|_| Refused::Io("索引の生成に失敗".into()))?;
+        let tmp = unique(&root.join(TRASH_INDEX), "tmp");
+        let written = (|| {
+            let mut f = fs::File::options().write(true).create_new(true).open(&tmp)?;
+            f.write_all(s.as_bytes())?;
+            f.sync_all()?;
+            drop(f);
+            fs::rename(&tmp, root.join(TRASH_INDEX))
+        })();
+        if written.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        written.map_err(io)?;
+        sync_dir(&tmp);
+        Ok(())
+    }
+
+    /// 名前替え。別のドライブで名前替えできないときだけ、写す → 確かめる → 消すの順
+    fn move_across(from: &Path, to: &Path, s: &Steps) -> Result<(), Refused> {
+        match (s.rename)(from, to) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => copy_check_remove(from, to, s),
+            Err(e) => Err(io(e)),
+        }
+    }
+
+    /// 新しいファイルへ写して、ディスクに書き切る（在る物は開かない＝置かれたリンクを辿らない）
+    fn copy_new(from: &Path, to: &Path) -> Result<(), Refused> {
+        let mut src = fs::File::open(from).map_err(io)?;
+        let mut dst = fs::File::options().write(true).create_new(true).open(to).map_err(io)?;
+        std::io::copy(&mut src, &mut dst).map_err(io)?;
+        dst.sync_all().map_err(io)
+    }
+
+    /// 写して確かめて名前を付け、書き切ってから、元を別の名前に替えて、写しと同じときだけ消す。
+    /// 先に名前を替えるので、そのあと元の名前に書かれた物は消さない
+    fn copy_check_remove(from: &Path, to: &Path, s: &Steps) -> Result<(), Refused> {
+        let part = unique(to, "part");
+        let copied = (|| {
+            copy_new(from, &part)?;
+            (s.at)("copied");
+            if sha256_file(&part).map_err(io)? != sha256_file(from).map_err(io)? {
+                return Err(Refused::Io("写した中身が違います".into()));
+            }
+            rename_new(&part, to).map_err(io)
+        })();
+        if copied.is_err() {
+            let _ = fs::remove_file(&part);
+        }
+        copied?;
+        fs::File::options().write(true).open(to).and_then(|f| f.sync_all()).map_err(io)?;
+        sync_dir(to);
+        (s.at)("verified");
+        let aside = unique(from, "moving");
+        if let Err(e) = (s.rename)(from, &aside) {
+            let _ = fs::remove_file(to);
+            return Err(io(e));
+        }
+        (s.at)("aside");
+        // 元の名前へ戻せたときだけ写しを捨てる（戻せなければ両方残す）
+        let put_back = |e: Refused| {
+            if (s.rename)(&aside, from).is_ok() {
+                let _ = fs::remove_file(to);
+            }
+            Err(e)
+        };
+        match (sha256_file(&aside), sha256_file(to)) {
+            (Ok(x), Ok(y)) if x == y => {}
+            _ => return put_back(Refused::Changed),
+        }
+        if let Err(e) = (s.remove)(&aside) {
+            return put_back(io(e));
+        }
+        Ok(())
+    }
+
+    fn new_trash_dir(root: &Path) -> Result<String, Refused> {
+        loop {
+            let id = format!("{:x}-{:x}-{:x}", now_unix(), std::process::id(), TMP_COUNTER.fetch_add(1, Ordering::SeqCst));
+            match fs::create_dir(root.join(&id)) {
+                Ok(()) => return Ok(id),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(io(e)),
+            }
+        }
+    }
+
+    /// 作品をライブラリの外の退避の置き場（`<settings>/sync-trash/`）へ移す。消さない。付属の絵・控えも一緒に移す。
+    /// 順は今の削除（`delete_item`）と同じ（索引 → 本体 → 絵 → 控え）。返りは退避の番号
+    pub fn trash_if(lib_root: &str, settings: &Path, album: &str, file: &str, expect: &str) -> Result<String, Refused> {
+        real(|s| trash_if_with(lib_root, settings, album, file, expect, s))
+    }
+
+    pub(super) fn trash_if_with(lib_root: &str, settings: &Path, album: &str, file: &str, expect: &str, s: &Steps) -> Result<String, Refused> {
+        let _guard = lock_lib();
+        let (lib, _, cur) = locate(lib_root, album, file)?;
+        writable(&cur)?;
+        expect_sha(&cur, expect)?;
+        (s.at)("checked");
+        let root = settings.join(TRASH_DIR);
+        fs::create_dir_all(&root).map_err(io)?;
+        if is_link(&root) {
+            return Err(Refused::Link);
+        }
+        // ライブラリの中には置かない（一覧や同期が拾わないように）
+        if root.canonicalize().map_err(io)?.starts_with(lib.canonicalize().map_err(io)?) {
+            return Err(Refused::Outside);
+        }
+        let mut trash = load_trash(&root)?;
+        let mut index = load_index(&lib).map_err(Refused::Io)?;
+        let key = format!("{album}/{file}");
+        let order = index.project_order.get(&key).copied();
+        let id = new_trash_dir(&root)?;
+        let dest_dir = root.join(&id).join(album);
+        fs::create_dir_all(&dest_dir).map_err(io)?;
+        // 退避の索引へ先に書く（途中で落ちても、置き場の物から戻せる）
+        trash.items.push(TrashItem { id: id.clone(), album: album.to_string(), file: file.to_string(), at: now_unix(), order });
+        save_trash(&root, &trash)?;
+        (s.at)("noted");
+        if index.project_order.remove(&key).is_some() {
+            save_index(&lib, &index).map_err(Refused::Io)?;
+        }
+        (s.at)("indexed");
+        let to = dest_dir.join(file);
+        let mut done: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut failed = None;
+        for (suffix, step) in [("", "body"), (".png", "thumb"), (".bak", "bak")] {
+            let (from, dest) = (with_suffix(&cur, suffix), with_suffix(&to, suffix));
+            if !suffix.is_empty() && !path_taken(&from) {
+                continue;
+            }
+            match move_across(&from, &dest, s) {
+                Ok(()) => done.push((from, dest.clone())),
+                // サムネは作り直せるので、移せなくても作品は退避できる
+                Err(_) if suffix == ".png" => continue,
+                Err(e) => {
+                    failed = Some(e);
+                    break;
+                }
+            }
+            // 改名と同じ: 移した物が渡された中身でなければ、戻して何もしない
+            if suffix.is_empty() {
+                if let Err(e) = expect_sha(&dest, expect) {
+                    failed = Some(e);
+                    break;
+                }
+            }
+            (s.at)(step);
+        }
+        if let Some(e) = failed {
+            // 移した物を戻して、索引も元どおりに
+            for (a, b) in done.iter().rev() {
+                let _ = move_across(b, a, s);
+            }
+            if let Some(v) = order {
+                index.project_order.insert(key.clone(), v);
+                let _ = save_index(&lib, &index);
+            }
+            if !path_taken(&to) && !path_taken(&with_suffix(&to, ".bak")) {
+                trash.items.retain(|x| x.id != id);
+                let _ = save_trash(&root, &trash);
+                let _ = fs::remove_dir(&dest_dir);
+                let _ = fs::remove_dir(root.join(&id));
+            }
+            return Err(e);
+        }
+        Ok(id)
+    }
+
+    /// 退避した物の一覧
+    pub fn trash_list(settings: &Path) -> Result<Vec<TrashItem>, Refused> {
+        let _guard = lock_lib();
+        let root = settings.join(TRASH_DIR);
+        if !root.is_dir() {
+            return Ok(Vec::new());
+        }
+        if is_link(&root) {
+            return Err(Refused::Link);
+        }
+        Ok(load_trash(&root)?.items)
+    }
+
+    /// 退避の置き場から戻す（同じ名前があれば「名前 (2)」・表示順も付け直す）。返りは (アルバム, ファイル名)
+    pub fn restore_trash(lib_root: &str, settings: &Path, id: &str) -> Result<(String, String), Refused> {
+        real(|s| restore_trash_with(lib_root, settings, id, s))
+    }
+
+    pub(super) fn restore_trash_with(lib_root: &str, settings: &Path, id: &str, s: &Steps) -> Result<(String, String), Refused> {
+        let _guard = lock_lib();
+        let lib = lib_dir(lib_root)?;
+        let root = settings.join(TRASH_DIR);
+        if !root.is_dir() {
+            return Err(Refused::Missing);
+        }
+        if is_link(&root) {
+            return Err(Refused::Link);
+        }
+        let mut trash = load_trash(&root)?;
+        let Some(item) = trash.items.iter().find(|x| x.id == id).cloned() else {
+            return Err(Refused::Missing);
+        };
+        if !clean_id(&item.id) || !clean_album(&item.album) || !clean_file(&item.file) {
+            return Err(Refused::Outside);
+        }
+        let from_dir = root.join(&item.id).join(&item.album);
+        let from = from_dir.join(&item.file);
+        for suffix in ["", ".bak", ".png"] {
+            plain_below(&root, &with_suffix(&from, suffix))?;
+        }
+        // 本体が無ければ（移している途中で落ちた）、控えを本体として戻す
+        let (body, rest): (PathBuf, &[&str]) = if from.is_file() {
+            (from.clone(), &[".bak", ".png"])
+        } else if with_suffix(&from, ".bak").is_file() {
+            (with_suffix(&from, ".bak"), &[".png"])
+        } else {
+            return Err(Refused::Missing);
+        };
+        let dir = lib.join(&item.album);
+        if is_link(&dir) {
+            return Err(Refused::Link);
+        }
+        fs::create_dir_all(&dir).map_err(io)?;
+        inside(&lib, &dir)?;
+        let (stem, ext) = stem_ext(&item.file);
+        let name = free_name(&dir, None, &stem, &ext)?;
+        let to = dir.join(&name);
+        (s.at)("checked");
+        move_across(&body, &to, s)?;
+        (s.at)("body");
+        for suffix in rest {
+            let f = with_suffix(&from, suffix);
+            if path_taken(&f) {
+                // 移せなかった物は置き場に残す
+                let _ = move_across(&f, &with_suffix(&to, suffix), s);
+                (s.at)("rest");
+            }
+        }
+        if let Some(v) = item.order {
+            let mut index = load_index(&lib).map_err(Refused::Io)?;
+            index.project_order.insert(format!("{}/{name}", item.album), v);
+            save_index(&lib, &index).map_err(Refused::Io)?;
+        }
+        (s.at)("indexed");
+        // 本体も控えも置き場に残っていなければ、退避の索引とフォルダを片付ける（残る絵は作り直せる）
+        if !path_taken(&from) && !path_taken(&with_suffix(&from, ".bak")) {
+            trash.items.retain(|x| !(x.id == item.id && x.file == item.file));
+            save_trash(&root, &trash)?;
+            let _ = fs::remove_file(with_suffix(&from, ".png"));
+            let _ = fs::remove_dir(&from_dir);
+            let _ = fs::remove_dir(root.join(&item.id));
+        }
+        Ok((item.album, name))
+    }
+
+    /// 30 日を過ぎた退避を片付ける（V257a ではまだ呼ばない）。`now` は UNIX 秒。返りは片付けた数
+    pub fn clean_trash(settings: &Path, now: u64) -> Result<usize, Refused> {
+        let _guard = lock_lib();
+        let root = settings.join(TRASH_DIR);
+        if !root.is_dir() {
+            return Ok(0);
+        }
+        if is_link(&root) {
+            return Err(Refused::Link);
+        }
+        let trash = load_trash(&root)?;
+        let mut keep = TrashIndex::default();
+        let mut n = 0;
+        for x in trash.items {
+            let dir = root.join(&x.id);
+            let old = now.saturating_sub(x.at) > TRASH_KEEP_DAYS * 24 * 60 * 60;
+            if old && clean_id(&x.id) && !is_link(&dir) && (!path_taken(&dir) || fs::remove_dir_all(&dir).is_ok()) {
+                n += 1;
+            } else {
+                keep.items.push(x);
+            }
+        }
+        save_trash(&root, &keep)?;
+        Ok(n)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::cell::RefCell;
+        use std::collections::BTreeMap;
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        struct Env {
+            base: PathBuf,
+            lib: PathBuf,
+            settings: PathBuf,
+            src: PathBuf,
+        }
+        impl Env {
+            fn new(tag: &str) -> Self {
+                let base = std::env::temp_dir().join(format!("v257a-ops-{tag}-{}-{}", std::process::id(), TMP_COUNTER.fetch_add(1, Ordering::SeqCst)));
+                let _ = fs::remove_dir_all(&base);
+                let (lib, settings) = (base.join("lib"), base.join("settings"));
+                fs::create_dir_all(&lib).unwrap();
+                fs::create_dir_all(&settings).unwrap();
+                let src = base.join("src.memoanima");
+                fs::write(&src, b"NEW-picture").unwrap();
+                Env { base, lib, settings, src }
+            }
+            fn root(&self) -> &str {
+                self.lib.to_str().unwrap()
+            }
+            fn path(&self, album: &str, file: &str) -> PathBuf {
+                self.lib.join(album).join(file)
+            }
+            fn put(&self, album: &str, file: &str, body: &[u8]) -> PathBuf {
+                fs::create_dir_all(self.lib.join(album)).unwrap();
+                let p = self.path(album, file);
+                fs::write(&p, body).unwrap();
+                p
+            }
+            /// 本体 NOW・控え OLD・絵 PNG の 1 作品（`A/w.memoanima`）
+            fn full(&self) {
+                self.put("A", "w.memoanima", b"NOW-picture");
+                self.put("A", "w.memoanima.bak", b"OLD-picture");
+                self.put("A", "w.memoanima.png", b"PNG");
+                let mut index = load_index(&self.lib).unwrap();
+                index.project_order.insert("A/w.memoanima".into(), 5);
+                save_index(&self.lib, &index).unwrap();
+            }
+            fn order(&self) -> BTreeMap<String, u32> {
+                load_index(&self.lib).unwrap().project_order.into_iter().collect()
+            }
+            /// ライブラリと設定のフォルダの全部のファイル（場所 → 中身）
+            fn snapshot(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+                let mut out = BTreeMap::new();
+                for d in [&self.lib, &self.settings] {
+                    walk(d, &mut out);
+                }
+                out
+            }
+            /// その中身が、ライブラリか退避の置き場のどこかに在る（控えも数える）
+            fn has(&self, body: &[u8]) -> bool {
+                self.snapshot().values().any(|v| v == body)
+            }
+        }
+        impl Drop for Env {
+            fn drop(&mut self) {
+                unlock(&self.base);
+                let _ = fs::remove_dir_all(&self.base);
+            }
+        }
+        fn walk(d: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+            for e in fs::read_dir(d).into_iter().flatten().flatten() {
+                let p = e.path();
+                if is_link(&p) {
+                    continue;
+                }
+                if p.is_dir() {
+                    walk(&p, out);
+                } else {
+                    out.insert(p.clone(), fs::read(&p).unwrap_or_default());
+                }
+            }
+        }
+        /// 消す前に読み取り専用を外す
+        fn unlock(d: &Path) {
+            for e in fs::read_dir(d).into_iter().flatten().flatten() {
+                let p = e.path();
+                if is_link(&p) {
+                    let _ = fs::remove_dir(&p);
+                    continue;
+                }
+                if p.is_dir() {
+                    unlock(&p);
+                } else if let Ok(m) = fs::metadata(&p) {
+                    let mut perm = m.permissions();
+                    if perm.readonly() {
+                        #[allow(clippy::permissions_set_readonly_false)]
+                        perm.set_readonly(false);
+                        let _ = fs::set_permissions(&p, perm);
+                    }
+                }
+            }
+        }
+        fn read_only(p: &Path) {
+            let mut perm = fs::metadata(p).unwrap().permissions();
+            perm.set_readonly(true);
+            fs::set_permissions(p, perm).unwrap();
+        }
+        fn sha(p: &Path) -> String {
+            sha256_file(p).unwrap()
+        }
+        fn read(p: &Path) -> Vec<u8> {
+            fs::read(p).unwrap()
+        }
+        const DAY: u64 = 24 * 60 * 60;
+        /// `d` の直下の、名前が `tail` で終わるもの
+        fn named(d: &Path, tail: &str) -> Vec<PathBuf> {
+            fs::read_dir(d).into_iter().flatten().flatten().map(|x| x.path()).filter(|p| p.to_string_lossy().ends_with(tail)).collect()
+        }
+        /// フォルダへのリンクを作る（作れなければ false）
+        fn dir_link(link: &Path, to: &Path) -> bool {
+            #[cfg(windows)]
+            let made = std::os::windows::fs::symlink_dir(to, link).is_ok()
+                || std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(to).output().is_ok_and(|o| o.status.success());
+            #[cfg(unix)]
+            let made = std::os::unix::fs::symlink(to, link).is_ok();
+            made && is_link(link)
+        }
+
+        #[test]
+        fn replace_keeps_the_old_picture_in_bak() {
+            let e = Env::new("replace");
+            e.full();
+            let cur = e.path("A", "w.memoanima");
+            replace_if(e.root(), "A", "w.memoanima", &e.src, &sha(&cur)).unwrap();
+            assert_eq!(read(&cur), b"NEW-picture");
+            assert_eq!(read(&e.path("A", "w.memoanima.bak")), b"NOW-picture");
+            assert!(!e.path("A", "w.memoanima.png").exists(), "古い絵のサムネが残った");
+            assert!(!e.snapshot().keys().any(|p| p.to_string_lossy().ends_with(".tmp")));
+            // 前の形式は名前を変えずに置き換える
+            let old = e.put("A", "o.animemo", b"LEGACY");
+            replace_if(e.root(), "A", "o.animemo", &e.src, &sha(&old)).unwrap();
+            assert_eq!(read(&old), b"NEW-picture");
+            assert_eq!(read(&e.path("A", "o.animemo.bak")), b"LEGACY");
+            assert!(!e.path("A", "o.memoanima").exists());
+        }
+
+        #[test]
+        fn refusals_change_nothing() {
+            let e = Env::new("refuse");
+            e.full();
+            let cur = e.path("A", "w.memoanima");
+            let good = sha(&cur);
+            let bad = "0".repeat(64);
+            let before = e.snapshot();
+            assert_eq!(replace_if(e.root(), "A", "w.memoanima", &e.src, &bad), Err(Refused::Changed));
+            assert_eq!(rename_if(e.root(), "A", "w.memoanima", "B", "x", &bad), Err(Refused::Changed));
+            assert_eq!(trash_if(e.root(), &e.settings, "A", "w.memoanima", &bad), Err(Refused::Changed));
+            // 違えば何もしない: 写しも移しも始めない（移し先のアルバムも作らない）
+            let seen = RefCell::new(Vec::new());
+            let at = |s: &str| seen.borrow_mut().push(s.to_string());
+            let steps = Steps { at: &at, rename: &rename_new, remove: &|p| fs::remove_file(p) };
+            assert_eq!(replace_if_with(e.root(), "A", "w.memoanima", &e.src, &bad, &steps), Err(Refused::Changed));
+            assert_eq!(rename_if_with(e.root(), "A", "w.memoanima", "B", "x", &bad, &steps), Err(Refused::Changed));
+            assert!(seen.borrow().is_empty(), "{:?}", seen.borrow());
+            assert!(!e.lib.join("B").exists());
+            assert_eq!(replace_if(e.root(), "A", "none.memoanima", &e.src, &good), Err(Refused::Missing));
+            assert_eq!(trash_if(e.root(), &e.settings, "A", "none.memoanima", &good), Err(Refused::Missing));
+            assert_eq!(rename_if(e.root(), "A", "none.memoanima", "B", "x", &good), Err(Refused::Missing));
+            // ライブラリの外・使えない名前
+            fs::write(e.base.join("x.memoanima"), b"OUTSIDE").unwrap();
+            for (album, file) in [("..", "x.memoanima"), ("A", "../x.memoanima"), ("", "w.memoanima"), ("A", "x.kwz"), ("A", ".hidden.memoanima"), (".a", "w.memoanima"), ("A/..", "w.memoanima")] {
+                assert_eq!(replace_if(e.root(), album, file, &e.src, &good), Err(Refused::Outside), "{album} {file}");
+                assert_eq!(trash_if(e.root(), &e.settings, album, file, &good), Err(Refused::Outside), "{album} {file}");
+                assert_eq!(rename_if(e.root(), album, file, "B", "x", &good), Err(Refused::Outside), "{album} {file}");
+            }
+            assert_eq!(rename_if(e.root(), "A", "w.memoanima", "..", "x", &good), Err(Refused::Outside));
+            assert_eq!(rename_if(e.root(), "A", "w.memoanima", "B", ".x", &good), Err(Refused::Outside));
+            fs::remove_file(e.base.join("x.memoanima")).unwrap();
+            assert_eq!(e.snapshot(), before, "断ったのに変わった");
+            // 読み取り専用: 置き換えと退避はしない・名前は変えられる（中身はそのまま）
+            read_only(&cur);
+            assert_eq!(replace_if(e.root(), "A", "w.memoanima", &e.src, &good), Err(Refused::ReadOnly));
+            assert_eq!(trash_if(e.root(), &e.settings, "A", "w.memoanima", &good), Err(Refused::ReadOnly));
+            assert_eq!(e.snapshot(), before);
+            let (_, f) = rename_if(e.root(), "A", "w.memoanima", "", "ro", &good).unwrap();
+            assert_eq!(read(&e.path("A", &f)), b"NOW-picture");
+        }
+
+        #[test]
+        fn rename_moves_everything_and_never_replaces() {
+            let e = Env::new("rename");
+            e.full();
+            let got = rename_if(e.root(), "A", "w.memoanima", "B", "t", &sha(&e.path("A", "w.memoanima"))).unwrap();
+            assert_eq!(got, ("B".to_string(), "t.memoanima".to_string()));
+            assert_eq!((read(&e.path("B", "t.memoanima")), read(&e.path("B", "t.memoanima.bak")), read(&e.path("B", "t.memoanima.png"))), (b"NOW-picture".to_vec(), b"OLD-picture".to_vec(), b"PNG".to_vec()));
+            assert!(fs::read_dir(e.lib.join("A")).unwrap().next().is_none(), "元のアルバムに残った");
+            assert_eq!(e.order(), BTreeMap::from([("B/t.memoanima".to_string(), 5)]));
+            // 大文字と小文字だけ
+            let got = rename_if(e.root(), "B", "t.memoanima", "", "T", &sha(&e.path("B", "t.memoanima"))).unwrap();
+            assert_eq!(got.1, "T.memoanima");
+            let names: Vec<String> = fs::read_dir(e.lib.join("B")).unwrap().map(|x| x.unwrap().file_name().to_string_lossy().to_string()).collect();
+            for n in ["T.memoanima", "T.memoanima.bak", "T.memoanima.png"] {
+                assert!(names.iter().any(|x| x == n), "{n} が無い: {names:?}");
+            }
+            assert_eq!(e.order(), BTreeMap::from([("B/T.memoanima".to_string(), 5)]));
+            // 同じ名前があれば「名前 (2)」・控えだけの名前も使わない
+            e.put("B", "u.memoanima", b"KEEP-U");
+            e.put("B", "v.memoanima.bak", b"KEEP-V");
+            for (title, want) in [("u", "u (2).memoanima"), ("v", "v (2).memoanima")] {
+                e.put("B", "s.memoanima", b"S");
+                let got = rename_if(e.root(), "B", "s.memoanima", "", title, &sha(&e.path("B", "s.memoanima"))).unwrap();
+                assert_eq!(got.1, want);
+                fs::remove_file(e.path("B", want)).unwrap();
+            }
+            assert_eq!(read(&e.path("B", "u.memoanima")), b"KEEP-U");
+            assert_eq!(read(&e.path("B", "v.memoanima.bak")), b"KEEP-V");
+            // 前の形式は拡張子を保つ・名前が同じなら何もしない・区切りは使わない
+            e.put("B", "o.animemo", b"LEGACY");
+            let s = sha(&e.path("B", "o.animemo"));
+            let before = e.snapshot();
+            assert_eq!(rename_if(e.root(), "B", "o.animemo", "B", "o", &s).unwrap().1, "o.animemo");
+            assert_eq!(e.snapshot(), before);
+            assert_eq!(rename_if(e.root(), "B", "o.animemo", "", "a/b", &s).unwrap().1, "a_b.animemo");
+        }
+
+        #[test]
+        fn trash_and_restore() {
+            let e = Env::new("trash");
+            e.full();
+            let id = trash_if(e.root(), &e.settings, "A", "w.memoanima", &sha(&e.path("A", "w.memoanima"))).unwrap();
+            assert!(fs::read_dir(e.lib.join("A")).unwrap().next().is_none(), "ライブラリに残った");
+            assert!(e.order().is_empty());
+            let at = e.settings.join(TRASH_DIR).join(&id).join("A");
+            assert_eq!((read(&at.join("w.memoanima")), read(&at.join("w.memoanima.bak")), read(&at.join("w.memoanima.png"))), (b"NOW-picture".to_vec(), b"OLD-picture".to_vec(), b"PNG".to_vec()));
+            assert_eq!(trash_list(&e.settings).unwrap().len(), 1);
+            // 同じ名前があれば「名前 (2)」で戻る・表示順も
+            e.put("A", "w.memoanima", b"ANOTHER");
+            let got = restore_trash(e.root(), &e.settings, &id).unwrap();
+            assert_eq!(got, ("A".to_string(), "w (2).memoanima".to_string()));
+            assert_eq!(read(&e.path("A", "w (2).memoanima")), b"NOW-picture");
+            assert_eq!(read(&e.path("A", "w (2).memoanima.bak")), b"OLD-picture");
+            assert_eq!(read(&e.path("A", "w.memoanima")), b"ANOTHER");
+            assert_eq!(e.order(), BTreeMap::from([("A/w (2).memoanima".to_string(), 5)]));
+            assert!(trash_list(&e.settings).unwrap().is_empty());
+            assert!(!e.settings.join(TRASH_DIR).join(&id).exists());
+            assert_eq!(restore_trash(e.root(), &e.settings, &id), Err(Refused::Missing));
+            assert_eq!(restore_trash(e.root(), &e.settings, "../.."), Err(Refused::Missing));
+            // 同じ名前を 2 回退避しても別々・30 日を過ぎた物だけ片付ける
+            let a = trash_if(e.root(), &e.settings, "A", "w.memoanima", &sha(&e.path("A", "w.memoanima"))).unwrap();
+            e.put("A", "w.memoanima", b"ANOTHER-2");
+            let b = trash_if(e.root(), &e.settings, "A", "w.memoanima", &sha(&e.path("A", "w.memoanima"))).unwrap();
+            assert_ne!(a, b);
+            let now = now_unix();
+            assert_eq!(clean_trash(&e.settings, now + 29 * DAY), Ok(0));
+            assert_eq!(trash_list(&e.settings).unwrap().len(), 2);
+            // 索引を失っても、置き場の中身から作り直せる
+            fs::write(e.settings.join(TRASH_DIR).join("index.json"), b"{broken").unwrap();
+            assert_eq!(trash_list(&e.settings).unwrap().len(), 2);
+            assert_eq!(clean_trash(&e.settings, now + 29 * DAY), Ok(0), "作り直した物を早く片付けた");
+            assert_eq!(clean_trash(&e.settings, now + 31 * DAY), Ok(2));
+            assert!(!e.settings.join(TRASH_DIR).join(&a).exists() && !e.settings.join(TRASH_DIR).join(&b).exists());
+            // 置き場がライブラリの中なら退避しない
+            e.put("A", "z.memoanima", b"Z");
+            let inside_settings = e.lib.join("A");
+            assert_eq!(trash_if(e.root(), &inside_settings, "A", "z.memoanima", &sha(&e.path("A", "z.memoanima"))), Err(Refused::Outside));
+            assert_eq!(read(&e.path("A", "z.memoanima")), b"Z");
+        }
+
+        /// 退避の置き場との間の名前替えを「別のドライブ」にする口
+        fn cross(settings: PathBuf) -> impl Fn(&Path, &Path) -> std::io::Result<()> {
+            move |a: &Path, b: &Path| {
+                if a.starts_with(&settings) != b.starts_with(&settings) {
+                    Err(std::io::ErrorKind::CrossesDevices.into())
+                } else {
+                    rename_new(a, b)
+                }
+            }
+        }
+
+        #[test]
+        fn another_drive_copies_checks_then_removes() {
+            let e = Env::new("drive");
+            e.full();
+            let seen = RefCell::new(Vec::new());
+            let ren = cross(e.settings.clone());
+            let at = |s: &str| seen.borrow_mut().push(s.to_string());
+            let steps = Steps { at: &at, rename: &ren, remove: &|p| fs::remove_file(p) };
+            let cur = e.path("A", "w.memoanima");
+            let id = trash_if_with(e.root(), &e.settings, "A", "w.memoanima", &sha(&cur), &steps).unwrap();
+            assert!(seen.borrow().iter().any(|s| s == "copied") && seen.borrow().iter().any(|s| s == "verified"), "{:?}", seen.borrow());
+            let t = e.settings.join(TRASH_DIR).join(&id).join("A");
+            assert_eq!(read(&t.join("w.memoanima")), b"NOW-picture");
+            assert!(!cur.exists());
+            assert!(!e.snapshot().keys().any(|p| p.to_string_lossy().ends_with(".part")));
+            let got = restore_trash_with(e.root(), &e.settings, &id, &steps).unwrap();
+            assert_eq!(read(&e.path("A", &got.1)), b"NOW-picture");
+            assert_eq!(read(&e.path("A", "w.memoanima.bak")), b"OLD-picture");
+            // 写しが化けたら消さない
+            let spoil = |s: &str| {
+                if s == "copied" {
+                    for x in fs::read_dir(e.settings.join(TRASH_DIR)).unwrap().flatten() {
+                        for p in named(&x.path().join("A"), ".part") {
+                            fs::write(p, b"SPOILED").unwrap();
+                        }
+                    }
+                }
+            };
+            let steps = Steps { at: &spoil, rename: &ren, remove: &|p| fs::remove_file(p) };
+            let order = e.order();
+            assert!(matches!(trash_if_with(e.root(), &e.settings, "A", "w.memoanima", &sha(&cur), &steps), Err(Refused::Io(_))));
+            assert_eq!((read(&cur), e.order()), (b"NOW-picture".to_vec(), order.clone()));
+            assert!(trash_list(&e.settings).unwrap().is_empty());
+            // 元を消せなければ写しを捨てる（作品は元の場所に残り、二重にも索引にも残らない）
+            let no_remove = |_: &Path| Err(std::io::ErrorKind::PermissionDenied.into());
+            let steps = Steps { at: &|_| {}, rename: &ren, remove: &no_remove };
+            let before = e.snapshot();
+            assert!(matches!(trash_if_with(e.root(), &e.settings, "A", "w.memoanima", &sha(&cur), &steps), Err(Refused::Io(_))));
+            assert!(trash_list(&e.settings).unwrap().is_empty());
+            assert_eq!(e.order(), order);
+            let lib_now: BTreeMap<PathBuf, Vec<u8>> = e.snapshot().into_iter().filter(|(p, _)| p.starts_with(&e.lib) && !p.ends_with(INDEX_FILE)).collect();
+            assert_eq!(lib_now, before.into_iter().filter(|(p, _)| p.starts_with(&e.lib) && !p.ends_with(INDEX_FILE)).collect());
+        }
+
+        /// 1 つの操作を、`k` 番目の段で落とす（`k` を超える段が無ければ最後まで走る）。返りは段の名前の並び
+        fn run_until(e: &Env, op: &str, k: usize) -> Vec<String> {
+            let seen = RefCell::new(Vec::new());
+            let at = |s: &str| {
+                seen.borrow_mut().push(s.to_string());
+                if seen.borrow().len() == k {
+                    panic!("落ちる");
+                }
+            };
+            let ren = cross(e.settings.clone());
+            let rename: &dyn Fn(&Path, &Path) -> std::io::Result<()> = if op.ends_with("-drive") { &ren } else { &rename_new };
+            let steps = Steps { at: &at, rename, remove: &|p| fs::remove_file(p) };
+            let cur = e.path("A", "w.memoanima");
+            let _ = catch_unwind(AssertUnwindSafe(|| match op {
+                "replace" => {
+                    replace_if_with(e.root(), "A", "w.memoanima", &e.src, &sha(&cur), &steps).unwrap();
+                }
+                "rename" => {
+                    rename_if_with(e.root(), "A", "w.memoanima", "B", "t", &sha(&cur), &steps).unwrap();
+                }
+                "trash" | "trash-drive" => {
+                    trash_if_with(e.root(), &e.settings, "A", "w.memoanima", &sha(&cur), &steps).unwrap();
+                }
+                _ => {
+                    let id = trash_list(&e.settings).unwrap()[0].id.clone();
+                    restore_trash_with(e.root(), &e.settings, &id, &steps).unwrap();
+                }
+            }));
+            seen.into_inner()
+        }
+
+        #[test]
+        fn a_crash_at_any_step_loses_no_picture() {
+            for op in ["replace", "rename", "trash", "trash-drive", "restore", "restore-drive"] {
+                let fresh = || {
+                    let e = Env::new("crash");
+                    e.full();
+                    if op.starts_with("restore") {
+                        trash_if(e.root(), &e.settings, "A", "w.memoanima", &sha(&e.path("A", "w.memoanima"))).unwrap();
+                    }
+                    e
+                };
+                let all = run_until(&fresh(), op, usize::MAX);
+                assert!(all.len() >= 3, "{op}: {all:?}");
+                for k in 1..=all.len() {
+                    let e = fresh();
+                    let got = run_until(&e, op, k);
+                    assert_eq!(got.len(), k, "{op} {k}: 落ちなかった");
+                    assert!(e.has(b"NOW-picture"), "{op}: {} で落ちたら今の絵が消えた", got[k - 1]);
+                    // 置き換えだけは、前の控えが今の絵に入れ替わる（今の保存と同じ・控えは 1 世代）
+                    if op != "replace" {
+                        assert!(e.has(b"OLD-picture"), "{op}: {} で落ちたら控えの絵が消えた", got[k - 1]);
+                    }
+                    // 退避している途中で落ちても、戻す口か手元のどちらかに作品が在る
+                    if op.starts_with("trash") && !e.path("A", "w.memoanima").exists() {
+                        let ids: Vec<String> = trash_list(&e.settings).unwrap().into_iter().map(|x| x.id).collect();
+                        assert_eq!(ids.len(), 1, "{op} {}", got[k - 1]);
+                        let (_, f) = restore_trash(e.root(), &e.settings, &ids[0]).unwrap();
+                        assert_eq!(read(&e.path("A", &f)), b"NOW-picture");
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn a_save_in_between_waits_for_the_lock() {
+            for op in ["replace", "rename", "trash", "restore"] {
+                let e = Env::new("between");
+                e.full();
+                let cur = e.path("A", "w.memoanima");
+                let s = sha(&cur);
+                let id = if op == "restore" { trash_if(e.root(), &e.settings, "A", "w.memoanima", &s).unwrap() } else { String::new() };
+                let saver: RefCell<Option<std::thread::JoinHandle<Result<String, String>>>> = RefCell::new(None);
+                let at = |s: &str| {
+                    if s == "checked" {
+                        let (root, work) = (e.root().to_string(), cur.to_string_lossy().to_string());
+                        *saver.borrow_mut() = Some(std::thread::spawn(move || {
+                            save_project_checked(&root, "A", "w", b"SAVED-picture", &[], SaveGuard { work_file: Some(&work), allow_replace: false })
+                        }));
+                        // 保存はロックを待つ（待たなければ、ここで書き終わって、あとで上書きされる）
+                        std::thread::sleep(std::time::Duration::from_millis(300));
+                    }
+                };
+                let steps = Steps { at: &at, rename: &rename_new, remove: &|p| fs::remove_file(p) };
+                match op {
+                    "replace" => replace_if_with(e.root(), "A", "w.memoanima", &e.src, &s, &steps).unwrap(),
+                    "rename" => {
+                        rename_if_with(e.root(), "A", "w.memoanima", "B", "t", &s, &steps).unwrap();
+                    }
+                    "restore" => {
+                        restore_trash_with(e.root(), &e.settings, &id, &steps).unwrap();
+                    }
+                    _ => {
+                        trash_if_with(e.root(), &e.settings, "A", "w.memoanima", &s, &steps).unwrap();
+                    }
+                }
+                saver.into_inner().unwrap().join().unwrap().unwrap();
+                assert_eq!(read(&cur), b"SAVED-picture", "{op}: 利用者の保存が負けた");
+                match op {
+                    "replace" => assert_eq!(read(&e.path("A", "w.memoanima.bak")), b"NEW-picture"),
+                    "rename" => assert_eq!(read(&e.path("B", "t.memoanima")), b"NOW-picture"),
+                    "restore" => assert_eq!(read(&e.path("A", "w.memoanima.bak")), b"NOW-picture"),
+                    _ => assert!(e.has(b"NOW-picture")),
+                }
+            }
+            // ロックの外の道具が書き換えた（写している間）: 置き換えない
+            let e = Env::new("outside-writer");
+            e.full();
+            let cur = e.path("A", "w.memoanima");
+            let at = |s: &str| {
+                if s == "written" {
+                    fs::write(&cur, b"OTHER-TOOL").unwrap();
+                }
+            };
+            let steps = Steps { at: &at, rename: &rename_new, remove: &|p| fs::remove_file(p) };
+            assert_eq!(replace_if_with(e.root(), "A", "w.memoanima", &e.src, &sha(&cur), &steps), Err(Refused::Changed));
+            assert_eq!(read(&cur), b"OTHER-TOOL");
+            assert!(!e.snapshot().keys().any(|p| p.to_string_lossy().ends_with(".tmp")));
+        }
+
+        #[test]
+        fn a_failed_step_puts_everything_back() {
+            // 控えを移す手が失敗する: 本体と絵は元の場所へ戻り、索引も元どおり
+            let e = Env::new("fail-step");
+            e.full();
+            let cur = e.path("A", "w.memoanima");
+            let fail_bak = |a: &Path, b: &Path| {
+                if a.to_string_lossy().ends_with(".bak") {
+                    Err(std::io::ErrorKind::PermissionDenied.into())
+                } else {
+                    rename_new(a, b)
+                }
+            };
+            let steps = Steps { at: &|_| {}, rename: &fail_bak, remove: &|p| fs::remove_file(p) };
+            let lib_only = |e: &Env| e.snapshot().into_iter().filter(|(p, _)| p.starts_with(&e.lib) && !p.ends_with(INDEX_FILE)).collect::<BTreeMap<_, _>>();
+            let (files, order) = (lib_only(&e), e.order());
+            assert!(matches!(rename_if_with(e.root(), "A", "w.memoanima", "B", "t", &sha(&cur), &steps), Err(Refused::Io(_))));
+            assert_eq!((lib_only(&e), e.order()), (files.clone(), order.clone()), "名前の変更");
+            assert!(matches!(trash_if_with(e.root(), &e.settings, "A", "w.memoanima", &sha(&cur), &steps), Err(Refused::Io(_))));
+            assert_eq!((lib_only(&e), e.order()), (files, order), "退避");
+            assert!(trash_list(&e.settings).unwrap().is_empty());
+        }
+
+        #[test]
+        fn a_name_taken_in_between_is_not_replaced() {
+            // 空き名を決めた直後に、ロックの外の道具が同じ名前を作る: 置き換えない
+            let e = Env::new("name-race");
+            e.full();
+            let cur = e.path("A", "w.memoanima");
+            let other = e.path("B", "t.memoanima");
+            let at = |s: &str| {
+                if s == "named" {
+                    fs::write(&other, b"OTHER-TOOL").unwrap();
+                }
+            };
+            let steps = Steps { at: &at, rename: &rename_new, remove: &|p| fs::remove_file(p) };
+            assert!(matches!(rename_if_with(e.root(), "A", "w.memoanima", "B", "t", &sha(&cur), &steps), Err(Refused::Io(_))));
+            assert_eq!((read(&other), read(&cur)), (b"OTHER-TOOL".to_vec(), b"NOW-picture".to_vec()));
+            // 戻すときも同じ
+            let id = trash_if(e.root(), &e.settings, "A", "w.memoanima", &sha(&cur)).unwrap();
+            let at = |s: &str| {
+                if s == "checked" {
+                    fs::write(&cur, b"OTHER-TOOL-2").unwrap();
+                }
+            };
+            let steps = Steps { at: &at, rename: &rename_new, remove: &|p| fs::remove_file(p) };
+            assert!(matches!(restore_trash_with(e.root(), &e.settings, &id, &steps), Err(Refused::Io(_))));
+            assert_eq!(read(&cur), b"OTHER-TOOL-2");
+            assert_eq!(trash_list(&e.settings).unwrap().len(), 1, "退避に残る");
+        }
+
+        /// 確かめたあとに外の道具が書き換えた: 名前の変更も退避も、新しい中身を動かさない
+        #[test]
+        fn an_outside_change_after_the_check_is_not_moved() {
+            for op in ["rename", "trash"] {
+                let e = Env::new("late-write");
+                e.full();
+                let cur = e.path("A", "w.memoanima");
+                let at = |s: &str| {
+                    if s == "checked" {
+                        fs::write(&cur, b"OTHER-TOOL").unwrap();
+                    }
+                };
+                let steps = Steps { at: &at, rename: &rename_new, remove: &|p| fs::remove_file(p) };
+                let (s, order) = (sha(&cur), e.order());
+                let got = match op {
+                    "rename" => rename_if_with(e.root(), "A", "w.memoanima", "B", "t", &s, &steps).map(|_| ()),
+                    _ => trash_if_with(e.root(), &e.settings, "A", "w.memoanima", &s, &steps).map(|_| ()),
+                };
+                assert_eq!(got, Err(Refused::Changed), "{op}");
+                assert_eq!(read(&cur), b"OTHER-TOOL", "{op}");
+                assert_eq!((read(&e.path("A", "w.memoanima.bak")), e.order()), (b"OLD-picture".to_vec(), order), "{op}");
+                assert!(!e.path("B", "t.memoanima").exists());
+                assert!(trash_list(&e.settings).unwrap().is_empty());
+            }
+        }
+
+        /// 別のドライブ: 写したあとに書き換わった中身は消さない
+        #[test]
+        fn another_drive_never_removes_a_newer_picture() {
+            let env = || {
+                let e = Env::new("drive-late");
+                e.full();
+                e
+            };
+            // 照合のあと・元の名前を替える前に書き換わった: やめて、元の場所に残す
+            let e = env();
+            let cur = e.path("A", "w.memoanima");
+            let at = |s: &str| {
+                if s == "verified" && cur.exists() && read(&cur) == b"NOW-picture" {
+                    fs::write(&cur, b"EXTERNAL-LATEST").unwrap();
+                }
+            };
+            let ren = cross(e.settings.clone());
+            let steps = Steps { at: &at, rename: &ren, remove: &|p| fs::remove_file(p) };
+            assert_eq!(trash_if_with(e.root(), &e.settings, "A", "w.memoanima", &sha(&cur), &steps), Err(Refused::Changed));
+            assert_eq!(read(&cur), b"EXTERNAL-LATEST");
+            assert!(trash_list(&e.settings).unwrap().is_empty());
+            assert!(named(&e.lib.join("A"), ".moving").is_empty());
+            // 名前を替えたあとに、元の名前へ書かれた: その名前の物は消さない
+            let e = env();
+            let cur = e.path("A", "w.memoanima");
+            let at = |s: &str| {
+                if s == "aside" && !cur.exists() {
+                    fs::write(&cur, b"EXTERNAL-LATEST").unwrap();
+                }
+            };
+            let ren = cross(e.settings.clone());
+            let steps = Steps { at: &at, rename: &ren, remove: &|p| fs::remove_file(p) };
+            trash_if_with(e.root(), &e.settings, "A", "w.memoanima", &sha(&cur), &steps).unwrap();
+            assert_eq!(read(&cur), b"EXTERNAL-LATEST");
+            assert!(e.has(b"NOW-picture") && e.has(b"OLD-picture"));
+            // 替えた名前の中身も、元の名前も書き換わった: どれも消さない
+            let e = env();
+            let cur = e.path("A", "w.memoanima");
+            let at = |s: &str| {
+                if s == "aside" && !cur.exists() {
+                    for p in named(&e.lib.join("A"), ".moving") {
+                        fs::write(p, b"EXTERNAL-ASIDE").unwrap();
+                    }
+                    fs::write(&cur, b"EXTERNAL-LATEST").unwrap();
+                }
+            };
+            let ren = cross(e.settings.clone());
+            let steps = Steps { at: &at, rename: &ren, remove: &|p| fs::remove_file(p) };
+            assert_eq!(trash_if_with(e.root(), &e.settings, "A", "w.memoanima", &sha(&cur), &steps), Err(Refused::Changed));
+            assert_eq!(read(&cur), b"EXTERNAL-LATEST");
+            assert!(e.has(b"EXTERNAL-ASIDE") && e.has(b"NOW-picture"));
+        }
+
+        /// 置き換えたあとの中身が渡した物と違えば、前の版へ戻す
+        #[test]
+        fn a_spoiled_replace_goes_back_to_the_old_picture() {
+            let e = Env::new("spoiled");
+            e.full();
+            let cur = e.path("A", "w.memoanima");
+            let at = |s: &str| {
+                if s == "committed" {
+                    fs::write(&cur, b"BROKEN").unwrap();
+                }
+            };
+            let steps = Steps { at: &at, rename: &rename_new, remove: &|p| fs::remove_file(p) };
+            assert!(matches!(replace_if_with(e.root(), "A", "w.memoanima", &e.src, &sha(&cur), &steps), Err(Refused::Io(_))));
+            assert_eq!(read(&cur), b"NOW-picture");
+            assert!(e.has(b"BROKEN"), "書けなかった物も残す");
+        }
+
+        /// 小文字にすると同じ字になる別の名前（`İ` と `i̇`）は、同じ物と数えない
+        #[test]
+        fn names_that_only_look_alike_are_not_replaced() {
+            let e = Env::new("dotted");
+            let cur = e.put("A", "\u{130}.memoanima", b"NOW-picture");
+            let other = e.path("A", "i\u{307}.memoanima");
+            let at = |s: &str| {
+                if s == "named" {
+                    fs::write(&other, b"OTHER-TOOL").unwrap();
+                }
+            };
+            let steps = Steps { at: &at, rename: &rename_new, remove: &|p| fs::remove_file(p) };
+            let got = rename_if_with(e.root(), "A", "\u{130}.memoanima", "", "i\u{307}", &sha(&cur), &steps);
+            if cur.exists() && read(&cur) == b"OTHER-TOOL" {
+                println!("V257A-CASEFOLD not-checked (この置き場は 2 つを同じ名前と数える)");
+                return;
+            }
+            assert!(matches!(got, Err(Refused::Io(_))), "{got:?}");
+            assert_eq!((read(&cur), read(&other)), (b"NOW-picture".to_vec(), b"OTHER-TOOL".to_vec()));
+        }
+
+        /// 置き場に前から置いてあるハードリンクの先（外の作品）を書き換えない
+        #[test]
+        fn planted_files_are_not_written_through() {
+            let e = Env::new("planted");
+            e.full();
+            let (o1, o2) = (e.base.join("o1.memoanima"), e.base.join("o2.memoanima"));
+            fs::write(&o1, b"OUTSIDE-1").unwrap();
+            fs::write(&o2, b"OUTSIDE-2").unwrap();
+            fs::create_dir_all(e.settings.join(TRASH_DIR)).unwrap();
+            fs::hard_link(&o1, e.settings.join(TRASH_DIR).join(format!("{TRASH_INDEX}.tmp"))).unwrap();
+            let cur = e.path("A", "w.memoanima");
+            let id = trash_if(e.root(), &e.settings, "A", "w.memoanima", &sha(&cur)).unwrap();
+            fs::hard_link(&o2, e.lib.join("A").join("w.memoanima.part")).unwrap();
+            let ren = cross(e.settings.clone());
+            let steps = Steps { at: &|_| {}, rename: &ren, remove: &|p| fs::remove_file(p) };
+            restore_trash_with(e.root(), &e.settings, &id, &steps).unwrap();
+            assert_eq!(read(&cur), b"NOW-picture");
+            assert_eq!((read(&o1), read(&o2)), (b"OUTSIDE-1".to_vec(), b"OUTSIDE-2".to_vec()));
+        }
+
+        /// 索引の番号が置き場の外を指していたら断る
+        #[test]
+        fn a_bad_id_in_the_index_is_refused() {
+            let e = Env::new("bad-id");
+            e.full();
+            fs::create_dir_all(e.settings.join(TRASH_DIR)).unwrap();
+            fs::create_dir_all(e.settings.join("x").join("A")).unwrap();
+            let outside = e.settings.join("x").join("A").join("w.memoanima");
+            fs::write(&outside, b"OUTSIDE").unwrap();
+            let index = e.settings.join(TRASH_DIR).join(TRASH_INDEX);
+            fs::write(&index, br#"{"items":[{"id":"../x","album":"A","file":"w.memoanima","at":0}]}"#).unwrap();
+            assert_eq!(restore_trash(e.root(), &e.settings, "../x"), Err(Refused::Outside));
+            assert_eq!(read(&outside), b"OUTSIDE");
+            assert_eq!(e.path("A", "w (2).memoanima").exists(), false);
+        }
+
+        /// 退避の置き場そのもの・置き場の中のフォルダがリンクなら、辿って動かさない
+        #[test]
+        fn links_inside_the_trash_are_refused() {
+            // 置き場そのものがリンク
+            let e = Env::new("trash-root-link");
+            e.full();
+            let away = e.base.join("away");
+            fs::create_dir_all(&away).unwrap();
+            let cur = e.path("A", "w.memoanima");
+            if !dir_link(&e.settings.join(TRASH_DIR), &away) {
+                println!("V257A-LINKS not-checked");
+                return;
+            }
+            assert_eq!(trash_if(e.root(), &e.settings, "A", "w.memoanima", &sha(&cur)), Err(Refused::Link));
+            assert_eq!(trash_list(&e.settings), Err(Refused::Link));
+            assert_eq!(restore_trash(e.root(), &e.settings, "1"), Err(Refused::Link));
+            assert_eq!(clean_trash(&e.settings, u64::MAX), Err(Refused::Link));
+            assert_eq!(read(&cur), b"NOW-picture");
+            assert_eq!(fs::read_dir(&away).unwrap().count(), 0);
+            // 置き場の中のアルバムのフォルダがリンク（索引が正しいときも、壊れて作り直すときも）
+            for broken in [false, true] {
+                let e = Env::new("trash-album-link");
+                e.full();
+                let cur = e.path("A", "w.memoanima");
+                let id = trash_if(e.root(), &e.settings, "A", "w.memoanima", &sha(&cur)).unwrap();
+                let held = e.settings.join(TRASH_DIR).join(&id).join("A");
+                let away = e.base.join("away");
+                fs::rename(&held, &away).unwrap();
+                assert!(dir_link(&held, &away));
+                if broken {
+                    fs::write(e.settings.join(TRASH_DIR).join(TRASH_INDEX), b"{").unwrap();
+                }
+                let got = restore_trash(e.root(), &e.settings, &id);
+                assert!(matches!(got, Err(Refused::Link | Refused::Missing)), "{broken}: {got:?}");
+                assert_eq!(read(&away.join("w.memoanima")), b"NOW-picture");
+                assert!(!cur.exists());
+            }
+        }
+
+        #[test]
+        fn links_are_refused() {
+            let e = Env::new("link");
+            e.full();
+            let outside = e.base.join("outside");
+            fs::create_dir_all(&outside).unwrap();
+            fs::write(outside.join("w.memoanima"), b"OUTSIDE").unwrap();
+            let link = e.lib.join("L");
+            #[cfg(windows)]
+            let made = std::os::windows::fs::symlink_dir(&outside, &link).is_ok()
+                || std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&link).arg(&outside).output().is_ok_and(|o| o.status.success());
+            #[cfg(unix)]
+            let made = std::os::unix::fs::symlink(&outside, &link).is_ok();
+            if !made || !is_link(&link) {
+                println!("V257A-LINKS not-checked");
+                return;
+            }
+            let s = sha(&outside.join("w.memoanima"));
+            assert_eq!(replace_if(e.root(), "L", "w.memoanima", &e.src, &s), Err(Refused::Link));
+            assert_eq!(trash_if(e.root(), &e.settings, "L", "w.memoanima", &s), Err(Refused::Link));
+            assert_eq!(rename_if(e.root(), "L", "w.memoanima", "", "x", &s), Err(Refused::Link));
+            let cur = e.path("A", "w.memoanima");
+            assert_eq!(rename_if(e.root(), "A", "w.memoanima", "L", "x", &sha(&cur)), Err(Refused::Link));
+            assert_eq!(read(&outside.join("w.memoanima")), b"OUTSIDE");
+            assert_eq!(read(&cur), b"NOW-picture");
+            // 作品そのものがリンク（指す先はライブラリの中）
+            let file_link = e.path("A", "l.memoanima");
+            #[cfg(windows)]
+            let made = std::os::windows::fs::symlink_file(&cur, &file_link).is_ok();
+            #[cfg(unix)]
+            let made = std::os::unix::fs::symlink(&cur, &file_link).is_ok();
+            if !made || !is_link(&file_link) {
+                println!("V257A-LINKS file not-checked");
+                return;
+            }
+            let s = sha(&cur);
+            assert_eq!(replace_if(e.root(), "A", "l.memoanima", &e.src, &s), Err(Refused::Link));
+            assert_eq!(trash_if(e.root(), &e.settings, "A", "l.memoanima", &s), Err(Refused::Link));
+            assert_eq!(rename_if(e.root(), "A", "l.memoanima", "", "x", &s), Err(Refused::Link));
+            assert_eq!(read(&cur), b"NOW-picture");
+        }
+    }
+}
+// ★V257a(sync-dev) ここまで
+
 #[cfg(test)]
 const V199_NAME_CASES: &[(&str, &str)] = &[
     ("あと3日", "あと3日.memoanima"),

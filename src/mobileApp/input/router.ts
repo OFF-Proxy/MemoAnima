@@ -461,6 +461,16 @@ export class InputRouter {
     this.interrupt();
   }
 
+  /**
+   * ★V245m (A-156・レビューの止める S2): いま指が触れているか（この部品が持っている接触のうち、種類が指のもの。ペン・マウスは数えない）。読むだけで何も変えない。
+   * 画面は、触れている間に WebKit が出す gesture（指が 2 本以上のとき動かなくても出て、scale が跳ぶ）を絵の倍率に使わないかの判断にこれを読む。
+   * 接触は離した知らせの欠け・同じ番号の再 down・裏に回る／閉じる／替える（interrupt）で、この部品が 1 か所で片付ける＝画面が別に持たない。
+   */
+  hasFingerContact(): boolean {
+    for (const c of this.contacts.values()) if (c.kind === "finger") return true;
+    return false;
+  }
+
   /** ★裏に回る・作品を閉じる・替える（§5-5 の 14・§5-7）: 描いている線をそこまでで確定し、ジェスチャーはそこまでで止め、
    *  いまの接触の残りは全部捨てる */
   interrupt(): void {

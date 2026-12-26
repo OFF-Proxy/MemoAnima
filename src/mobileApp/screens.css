@@ -1534,3 +1534,73 @@
   position: absolute;
   inset: -4px 0;
 }
+
+/* ★V245 (M-5): アプリの中のギャラリーの枠（上の細い帯・ボタンは今の部品）。ギャラリーそのものは別のネイティブの WebView がこの下の四角に載る */
+.mb-gal { position: fixed; inset: 0; z-index: 40; display: flex; flex-direction: column; background: var(--panel); color: var(--ink); }
+.mb-gal[hidden] { display: none; }
+.mb-gal-bar { flex: none; display: flex; align-items: center; gap: 6px; box-sizing: border-box; height: calc(var(--mb-gal-top, 0px) + 48px); padding: var(--mb-gal-top, 0px) max(8px, env(safe-area-inset-right)) 0 max(8px, env(safe-area-inset-left)); border-bottom: 2px solid var(--line); background: var(--surface-2); }
+.mb-gal-spacer { flex: 1; }
+.mb-gal-exit, .mb-gal-btn { flex: none; min-height: 44px; min-width: 44px; padding: 0 10px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: 2px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); font-weight: 700; font-size: 15px; }
+.mb-gal-btn.mb-dim { opacity: 0.4; }
+.mb-gal-area { position: relative; flex: 1; min-height: 0; }
+.mb-gal-fail { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 24px; text-align: center; }
+.mb-gal-fail.mb-none { display: none; }
+.mb-gal-retry { min-height: 44px; padding: 0 22px; border: 2px solid var(--line); border-radius: 10px; font-weight: 700; background: var(--surface-2); color: var(--ink); }
+.mb-lib-gal { display: none; }
+/* ★V245 (E-2): スマホの［ギャラリー］は［取り込む］と同じ「名前の札」。印だけにするのは短い名前でも入らない幅（mb-gal-mark）だけ */
+.mb-lib.mb-lib-phone .mb-lib-gal { display: inline-flex; flex: none; position: relative; order: 2; height: 36px; margin-top: 0; padding: 0 11px; gap: 5px; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; white-space: nowrap; background: var(--panel); color: var(--ink); box-shadow: none; }
+.mb-lib.mb-lib-phone .mb-lib-gal::before { content: ""; position: absolute; inset: -6px -2px; }
+.mb-lib.mb-lib-phone .mb-lib-gal > .mb-ic { display: none; }
+.mb-lib.mb-lib-phone.mb-plib-tight .mb-lib-new,
+.mb-lib.mb-lib-phone.mb-plib-tight .mb-lib-import,
+.mb-lib.mb-lib-phone.mb-plib-tight .mb-lib-gal { padding: 0 8px; }
+.mb-lib.mb-lib-phone .mb-lib-gal.mb-gal-mark { padding: 0 9px; }
+.mb-lib.mb-lib-phone .mb-lib-gal.mb-gal-mark > .mb-ic { display: inline-flex; }
+.mb-lib.mb-lib-phone .mb-lib-gal.mb-gal-mark > :not(.mb-ic) { display: none; }
+.mb-lib.mb-lib-phone .mb-lib-gal.mb-none { display: none; }
+.mb-gal-note { flex: none; height: 40px; box-sizing: border-box; padding: 0 max(12px, env(safe-area-inset-left)); display: flex; align-items: center; gap: 12px; background: var(--ink); color: var(--panel); font-size: 14px; font-weight: 700; }
+.mb-gal-note.mb-none { display: none; }
+.mb-gal-notetext { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mb-gal-noteact { position: relative; flex: none; min-height: 32px; padding: 0 14px; border: 2px solid currentColor; border-radius: 8px; background: transparent; color: inherit; font-weight: 700; }
+/* ★V245b (部E): 見た目の高さは 32 のまま、指に応える範囲は上下へ 6 ずつ広げて 44（★V245c: 枠 2 ぶん足りなかったので -8px に直した） */
+.mb-gal-noteact::before { content: ""; position: absolute; inset: -8px -6px; } /* ★V245c: inset の基準は枠の内側（枠 2）なので、枠 2 ＋ 外へ上下 6 で 32 → 44（V245b の -6px は外へ 4 しか出ず 36 だった＝確かめ画面の［notehit］で測って分かった） */
+
+/* ★V245r (A-214): 小さな窓（ピクチャーインピクチャー）。窓用の <video> は頁のいちばんうしろ（画面の部品の下）に置く＝見えない・押せない・DOM には残る。
+   窓を出している間は、再生の場所に札（「小さな窓で再生しています」と［ここで見る］）を出す */
+.mb-pip-video {
+  position: fixed;
+  left: 0;
+  bottom: 0;
+  width: 160px;
+  height: 120px;
+  z-index: -1;
+  pointer-events: none;
+}
+.mb-lib-pip[hidden] {
+  display: none;
+}
+.mb-pip-note {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 12px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 700;
+  text-align: center;
+}
+.mb-pip-back {
+  min-height: 44px;
+  padding: 0 18px;
+  border: 2px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+}

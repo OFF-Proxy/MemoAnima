@@ -75,7 +75,7 @@
   --panel-rgb: 255, 255, 255;
   --blue-rgb: 31, 162, 255;
   --orange-rgb: 240, 122, 26;
-  --shadow: 0 3px 0 rgba(44, 38, 33, 0.18);
+  --shadow: none;
   /* 浮いているもの（ポップアップ）の落ち影 */
   --shadow-float: 0 6px 20px rgba(0, 0, 0, 0.28);
   font-family: "Hiragino Maru Gothic ProN", "Yu Gothic UI", "Quicksand", system-ui, sans-serif;
@@ -126,7 +126,7 @@
   --blue-rgb: 77, 184, 255;
   --orange-rgb: 255, 159, 74;
   /* 暗い地の上では「下に落ちる影」より「締まる縁」のほうが効く */
-  --shadow: 0 3px 0 rgba(0, 0, 0, 0.45);
+  --shadow: none;
   --shadow-float: 0 6px 22px rgba(0, 0, 0, 0.6);
 }
 
@@ -160,9 +160,9 @@ body {
 
 .card {
   background: var(--panel);
-  border: 3px solid var(--line);
-  border-radius: 16px;
-  box-shadow: var(--shadow);
+  border: 2px solid var(--line);
+  border-radius: 12px;
+  box-shadow: none;
 }
 
 /* ============ 共通ボタン ============ */
@@ -183,19 +183,19 @@ body {
   font: inherit;
   font-weight: 800;
   cursor: pointer;
-  border: 3px solid var(--line);
-  border-radius: 12px;
+  border: 2px solid var(--line);
+  border-radius: 8px;
   padding: 7px 14px;
   background: var(--panel);
   color: var(--ink);
-  box-shadow: 0 4px 0 var(--ink);
+  box-shadow: none;
   transition: 0.05s;
   user-select: none;
 }
 
 .btn:active {
-  transform: translateY(3px);
-  box-shadow: 0 1px 0 var(--ink);
+  transform: scale(0.97);
+  box-shadow: none;
 }
 
 .btn.primary {
@@ -218,11 +218,11 @@ body {
   color: var(--ink);
   cursor: pointer;
   padding: 2px 8px;
-  box-shadow: 0 2px 0 var(--ink);
+  box-shadow: none;
 }
 
 .minibtn:active {
-  transform: translateY(2px);
+  transform: scale(0.97);
   box-shadow: 0 0 0 var(--ink);
 }
 
@@ -234,11 +234,11 @@ body {
 .ic {
   width: 38px;
   height: 38px;
-  border-radius: 9px;
-  border: 3px solid var(--line);
+  border-radius: 8px;
+  border: 2px solid var(--line);
   background: var(--panel);
   color: var(--ink);
-  box-shadow: 0 3px 0 var(--ink);
+  box-shadow: none;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -248,7 +248,7 @@ body {
 }
 
 .ic:active {
-  transform: translateY(3px);
+  transform: scale(0.97);
   box-shadow: 0 0 0 var(--ink);
 }
 
@@ -262,7 +262,7 @@ body {
   margin-left: 10px;
   background: var(--warn-bg);
   border-color: var(--red);
-  box-shadow: 0 3px 0 var(--red);
+  box-shadow: none;
 }
 
 .ic.onb,
@@ -274,17 +274,17 @@ body {
   font: inherit;
   font-weight: 800;
   cursor: pointer;
-  border: 3px solid var(--line);
-  border-radius: 10px;
+  border: 2px solid var(--line);
+  border-radius: 8px;
   padding: 6px 12px;
   background: var(--panel);
   color: var(--ink);
-  box-shadow: 0 3px 0 var(--ink);
+  box-shadow: none;
   font-size: 13px;
 }
 
 .hb:active {
-  transform: translateY(3px);
+  transform: scale(0.97);
   box-shadow: 0 0 0 var(--ink);
 }
 
@@ -311,7 +311,7 @@ button:disabled {
   gap: 12px;
   padding: 10px 18px;
   background: var(--tangerine);
-  border-bottom: 4px solid var(--line);
+  border-bottom: 2px solid var(--line);
 }
 
 .logo {
@@ -335,10 +335,10 @@ button:disabled {
   width: 32px;
   height: 32px;
   background: var(--panel);
-  border: 3px solid var(--line);
-  border-radius: 9px;
+  border: 2px solid var(--line);
+  border-radius: 8px;
   position: relative;
-  box-shadow: var(--shadow);
+  box-shadow: none;
 }
 
 .logo .mark::before {
@@ -388,10 +388,10 @@ button:disabled {
   align-items: center;
   gap: 8px;
   background: var(--panel);
-  border: 3px solid var(--line);
-  border-radius: 999px;
+  border: 2px solid var(--line);
+  border-radius: 8px;
   padding: 6px 14px;
-  box-shadow: var(--shadow);
+  box-shadow: none;
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -495,11 +495,11 @@ button:disabled {
   justify-content: space-between;
   gap: 8px;
   padding: 8px 12px;
-  border-radius: 12px;
+  border-radius: 8px;
   font-weight: 700;
   cursor: pointer;
   margin-bottom: 6px;
-  border: 3px solid transparent;
+  border: 2px solid transparent;
 }
 
 .album:hover {
@@ -509,7 +509,7 @@ button:disabled {
 .album.active {
   background: var(--panel);
   border-color: var(--ink);
-  box-shadow: var(--shadow);
+  box-shadow: none;
 }
 
 .album.drop {
@@ -521,7 +521,7 @@ button:disabled {
   font-size: 11px;
   color: var(--panel);
   background: var(--ink);
-  border-radius: 999px;
+  border-radius: 6px;
   padding: 1px 8px;
   font-weight: 800;
 }
@@ -572,8 +572,8 @@ button:disabled {
      絵の四隅が切れないよう、中身を 3px 内側へ（10 × (1 − 1/√2) ≒ 2.93）。大きさは JS が padding を引いて数える */
   padding: 3px;
   background: var(--panel);
-  border: 4px solid var(--line);
-  border-radius: 14px;
+  border: 2px solid var(--line);
+  border-radius: 12px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -647,7 +647,7 @@ button:disabled {
   width: 44px;
   height: 44px;
   border-radius: 50%;
-  border: 3px solid var(--line);
+  border: 2px solid var(--line);
   background: var(--panel);
   color: var(--ink);
   display: flex;
@@ -655,13 +655,13 @@ button:disabled {
   justify-content: center;
   font-size: 17px;
   cursor: pointer;
-  box-shadow: 0 4px 0 var(--ink);
+  box-shadow: none;
   font-family: inherit;
 }
 
 .rbtn:active {
-  transform: translateY(3px);
-  box-shadow: 0 1px 0 var(--ink);
+  transform: scale(0.97);
+  box-shadow: none;
 }
 
 .rbtn.play {
@@ -683,7 +683,7 @@ button:disabled {
   font-size: 11px;
   font-weight: 800;
   border: 2px solid var(--line);
-  border-radius: 999px;
+  border-radius: 6px;
   padding: 3px 10px;
   background: var(--panel);
   font-family: inherit;
@@ -699,11 +699,11 @@ button:disabled {
   background: var(--blue);
   color: var(--panel);
   cursor: pointer;
-  box-shadow: 0 2px 0 var(--ink);
+  box-shadow: none;
 }
 
 .chip.edit:active {
-  transform: translateY(2px);
+  transform: scale(0.97);
   box-shadow: 0 0 0 var(--ink);
 }
 
@@ -711,11 +711,11 @@ button:disabled {
   background: var(--green);
   color: var(--panel);
   cursor: pointer;
-  box-shadow: 0 2px 0 var(--ink);
+  box-shadow: none;
 }
 
 .chip.export:active {
-  transform: translateY(2px);
+  transform: scale(0.97);
   box-shadow: 0 0 0 var(--ink);
 }
 
@@ -723,11 +723,11 @@ button:disabled {
   background: var(--red);
   color: var(--panel);
   cursor: pointer;
-  box-shadow: 0 2px 0 var(--ink);
+  box-shadow: none;
 }
 
 .chip.danger:active {
-  transform: translateY(2px);
+  transform: scale(0.97);
   box-shadow: 0 0 0 var(--ink);
 }
 
@@ -771,17 +771,17 @@ button:disabled {
 }
 
 .thumb {
-  border: 3px solid var(--line);
-  border-radius: 12px;
+  border: 2px solid var(--line);
+  border-radius: 8px;
   background: var(--panel);
   overflow: hidden;
   cursor: pointer;
-  box-shadow: var(--shadow);
+  box-shadow: none;
   touch-action: none; /* M11-4: ペンのドラッグがスクロール扱いで打ち切られないように（.lay と同じ） */
 }
 
 .thumb.active {
-  outline: 4px solid var(--red);
+  outline: 2px solid var(--red);
   outline-offset: -1px;
 }
 
@@ -823,7 +823,7 @@ button:disabled {
 
 /* 下: 取り込み進捗 */
 #import-footer {
-  border-top: 4px solid var(--line);
+  border-top: 2px solid var(--line);
   background: var(--panel);
   padding: 8px 18px;
   display: flex;
@@ -848,8 +848,8 @@ button:disabled {
   flex: 1;
   height: 16px;
   background: var(--paper2);
-  border: 3px solid var(--line);
-  border-radius: 999px;
+  border: 2px solid var(--line);
+  border-radius: 4px;
   overflow: hidden;
 }
 
@@ -873,7 +873,7 @@ button:disabled {
   gap: 8px;
   padding: 7px 12px;
   background: var(--orange);
-  border-bottom: 4px solid var(--line);
+  border-bottom: 2px solid var(--line);
 }
 
 .edbar .h-title {
@@ -893,7 +893,7 @@ button:disabled {
   font-size: 11px;
   background: rgba(var(--ink-rgb), 0.18);
   padding: 3px 10px;
-  border-radius: 999px;
+  border-radius: 6px;
 }
 
 .edbar .sp {
@@ -911,7 +911,9 @@ button:disabled {
   --ed-split: 10px;
   flex: 1;
   display: grid;
-  grid-template-columns: var(--ed-tools-w) var(--ed-split) 1fr var(--ed-split) var(--ed-side-w);
+  /* ★V244b (A-226・REQ_pc_next §9-1): 列 5＝トーンとペンの種類を並べた列（閉じている・別ウィンドウのときは 0）。仕切りの右・右の列の左。
+     幅は editor の applyLayout が入れる（KIND_DOCK_TRACK＝列 298＋右の間 10） */
+  grid-template-columns: var(--ed-tools-w) var(--ed-split) 1fr var(--ed-split) var(--ed-dock-w, 0px) var(--ed-side-w);
   grid-template-rows: 1fr var(--ed-split) var(--ed-tl-h);
   gap: 0;
   padding: 10px;
@@ -1059,6 +1061,21 @@ button:disabled {
   background: var(--orange-l);
 }
 
+/* ★V244b (A-225): 黄色の地の上の、字でない印（アイコン＝currentColor・太さの丸）と、畳んだパネルのつまみの字も --ink-on-accent。
+   ダークでは --ink がクリームで黄色の上では薄かった（ライトでは --ink と同じ値＝見た目は変わらない）。
+   つまみは乗せると地が --orange-l（ダークでは暗い茶）に替わるので、乗せている間は --ink のまま */
+.ic.onb,
+.rbtn.onb,
+.ed-tab {
+  color: var(--ink-on-accent);
+}
+.ed-tab:hover {
+  color: var(--ink);
+}
+.sz.on i {
+  background: var(--ink-on-accent);
+}
+
 /* 畳んだ状態: そのカードは中身を全部消してつまみだけ（overflow hidden で 22px に収める） */
 .ed-main.c-tools .tools,
 .ed-main.c-side .side,
@@ -1145,6 +1162,85 @@ button:disabled {
   border-radius: 999px;
 }
 
+/* ★V244b (A-228・REQ_pc_next §9-3): 描く画面のスクロールバーをアプリの形に。OS のままの矢印つきの太いバーが出ていた所
+   （右の列の道具の設定とレイヤー・色の段・並べた列と別ウィンドウ・拡大したときの絵の場所・コマの帯・音声の箱・ゆらゆらの箱・画像を取り込む箱）。
+   矢印なし・溝は透明・つまみは --ink-soft（乗せている間と引いている間は --ink）・角は丸・見える太さ 6px・掴める幅 14px（透明の縁で広げる＝
+   縁の太さは（掴める幅 − 見える太さ）÷ 2）。ライトもダークも同じ形（色の変数だけ）。
+   左のツールの列（.tools・8px）は幅の勘定（88px の列にボタン 66px）があるので幅はそのまま、色と矢印だけそろえる。
+   ペンでつまみを引く形（editor の bindPenScroll・touch-action: none・V243）はそのまま効く */
+#ed-side-topbody::-webkit-scrollbar,
+#ed-side-botbody::-webkit-scrollbar,
+.side-col::-webkit-scrollbar,
+.kp-body::-webkit-scrollbar,
+.stage-scroll::-webkit-scrollbar,
+.film::-webkit-scrollbar,
+.audio-panel::-webkit-scrollbar,
+.wb-box::-webkit-scrollbar,
+.imgimp-box::-webkit-scrollbar {
+  width: 14px;
+  height: 14px;
+}
+#ed-side-topbody::-webkit-scrollbar-button,
+#ed-side-botbody::-webkit-scrollbar-button,
+.side-col::-webkit-scrollbar-button,
+.kp-body::-webkit-scrollbar-button,
+.stage-scroll::-webkit-scrollbar-button,
+.film::-webkit-scrollbar-button,
+.audio-panel::-webkit-scrollbar-button,
+.wb-box::-webkit-scrollbar-button,
+.imgimp-box::-webkit-scrollbar-button,
+.tools::-webkit-scrollbar-button {
+  display: none;
+}
+#ed-side-topbody::-webkit-scrollbar-track,
+#ed-side-botbody::-webkit-scrollbar-track,
+.side-col::-webkit-scrollbar-track,
+.kp-body::-webkit-scrollbar-track,
+.stage-scroll::-webkit-scrollbar-track,
+.film::-webkit-scrollbar-track,
+.audio-panel::-webkit-scrollbar-track,
+.wb-box::-webkit-scrollbar-track,
+.imgimp-box::-webkit-scrollbar-track,
+.stage-scroll::-webkit-scrollbar-corner {
+  background: transparent;
+}
+#ed-side-topbody::-webkit-scrollbar-thumb,
+#ed-side-botbody::-webkit-scrollbar-thumb,
+.side-col::-webkit-scrollbar-thumb,
+.kp-body::-webkit-scrollbar-thumb,
+.stage-scroll::-webkit-scrollbar-thumb,
+.film::-webkit-scrollbar-thumb,
+.audio-panel::-webkit-scrollbar-thumb,
+.wb-box::-webkit-scrollbar-thumb,
+.imgimp-box::-webkit-scrollbar-thumb {
+  background-color: var(--ink-soft);
+  background-clip: padding-box;
+  border: calc((14px - 6px) / 2) solid transparent;
+  border-radius: 999px;
+}
+#ed-side-topbody::-webkit-scrollbar-thumb:hover,
+#ed-side-botbody::-webkit-scrollbar-thumb:hover,
+.side-col::-webkit-scrollbar-thumb:hover,
+.kp-body::-webkit-scrollbar-thumb:hover,
+.stage-scroll::-webkit-scrollbar-thumb:hover,
+.film::-webkit-scrollbar-thumb:hover,
+.audio-panel::-webkit-scrollbar-thumb:hover,
+.wb-box::-webkit-scrollbar-thumb:hover,
+.imgimp-box::-webkit-scrollbar-thumb:hover,
+.tools::-webkit-scrollbar-thumb:hover,
+#ed-side-topbody::-webkit-scrollbar-thumb:active,
+#ed-side-botbody::-webkit-scrollbar-thumb:active,
+.side-col::-webkit-scrollbar-thumb:active,
+.kp-body::-webkit-scrollbar-thumb:active,
+.stage-scroll::-webkit-scrollbar-thumb:active,
+.film::-webkit-scrollbar-thumb:active,
+.audio-panel::-webkit-scrollbar-thumb:active,
+.wb-box::-webkit-scrollbar-thumb:active,
+.imgimp-box::-webkit-scrollbar-thumb:active,
+.tools::-webkit-scrollbar-thumb:active {
+  background-color: var(--ink);
+}
+
 .tlabel {
   font-size: 10px;
   color: var(--ink-soft);
@@ -1157,8 +1253,8 @@ button:disabled {
 .tool {
   width: 66px;
   height: 54px;
-  border-radius: 12px;
-  border: 3px solid var(--line);
+  border-radius: 8px;
+  border: 2px solid var(--line);
   background: var(--panel);
   color: var(--ink);
   display: flex;
@@ -1167,13 +1263,13 @@ button:disabled {
   justify-content: center;
   gap: 1px;
   cursor: pointer;
-  box-shadow: 0 3px 0 var(--ink);
+  box-shadow: none;
   font-family: inherit;
   flex: 0 0 auto;
 }
 
 .tool:active {
-  transform: translateY(3px);
+  transform: scale(0.97);
   box-shadow: 0 0 0 var(--ink);
 }
 
@@ -1209,7 +1305,6 @@ svg.icon {
 .tool .em svg.icon { width: 22px; height: 22px; }
 .ic svg.icon, .rbtn svg.icon { width: 20px; height: 20px; }
 .minibtn svg.icon, .chip svg.icon { width: 14px; height: 14px; }
-.tx svg.icon { width: 20px; height: 20px; }
 .eye svg.icon, .lay-lock svg.icon, .lay-pin svg.icon { width: 15px; height: 15px; }
 .toast svg.icon { width: 1.1em; height: 1.1em; vertical-align: -0.2em; margin-right: 0.25em; }
 .modal-msg svg.icon, h3 svg.icon, .side-sechead svg.icon { width: 1.1em; height: 1.1em; }
@@ -1315,7 +1410,7 @@ svg.icon {
 
 .cvwrap {
   background: var(--panel);
-  border: 4px solid var(--line);
+  border: 2px solid var(--line);
   border-radius: 4px;
 }
 
@@ -1378,13 +1473,13 @@ svg.icon {
   transform: translateX(-50%);
   background: var(--orange);
   color: var(--panel);
-  border: 3px solid var(--line);
-  border-radius: 999px;
+  border: 2px solid var(--line);
+  border-radius: 6px;
   font-size: 12px;
   font-weight: 800;
   padding: 4px 14px;
   z-index: 8;
-  box-shadow: var(--shadow);
+  box-shadow: none;
 }
 
 .xform-badge[hidden] {
@@ -1418,7 +1513,7 @@ svg.icon {
   font-size: 11px;
   font-weight: 800;
   padding: 3px 10px;
-  border-radius: 999px;
+  border-radius: 6px;
   z-index: 6;
 }
 
@@ -1448,8 +1543,8 @@ svg.icon {
   bottom: 14px;
   left: 18px;
   background: var(--panel);
-  border: 3px solid var(--line);
-  border-radius: 999px;
+  border: 2px solid var(--line);
+  border-radius: 6px;
   font-size: 11px;
   font-weight: 800;
   padding: 2px 10px;
@@ -1463,9 +1558,9 @@ svg.icon {
   width: 150px;
   aspect-ratio: 320/240;
   background: var(--panel);
-  border: 3px solid var(--line);
+  border: 2px solid var(--line);
   border-radius: 8px;
-  box-shadow: var(--shadow);
+  box-shadow: none;
   overflow: hidden;
   z-index: 7;
   cursor: pointer;
@@ -1513,7 +1608,7 @@ svg.icon {
   background: var(--green);
   color: var(--panel);
   padding: 1px 7px;
-  border-radius: 999px;
+  border-radius: 6px;
   z-index: 2;
 }
 
@@ -1552,7 +1647,7 @@ svg.icon {
 
 /* 右: サイドパネル */
 .side {
-  grid-column: 5; /* M11-17: 列4はスプリッター */
+  grid-column: 6; /* M11-17: 列4はスプリッター／★V244b: 列5は並べた列 */
   grid-row: 1 / span 3;
   display: flex;
   flex-direction: column;
@@ -1565,6 +1660,8 @@ svg.icon {
      **色見本 1 つぶんの高さ**を同じ式で求めるので、ここで 1 か所に持つ */
   --pal-cols: 8;
   --pal-gap: 5px;
+  /* ★V243 (A-141): 帯とよく使う色の細いスクロールバーの溝（いつも空けておく＝出たり消えたりで見本の大きさが変わらない） */
+  --pal-bar: 6px;
 }
 
 /* V158 (L-1): 右パネルの2段。上段は比率ぶん・下段は残りぜんぶ（＝**常に見える**）。
@@ -1582,8 +1679,20 @@ svg.icon {
 
 .side-bot {
   flex: 1 1 auto;
-  /* レイヤー3行（1行 34px）＋見出し＋控えボタン列。狭い画面ではここを守り、上段を先に縮める */
-  min-height: 168px;
+  /* レイヤー3行（1行 34px）＋見出し＋控えボタン列。狭い画面ではここを守り、上段を先に縮める
+     ★V244b (A-224): 値は editor の measureLayersMin が見出しと行の高さを測って入れる（書体が替わっても 3 行。168 より小さくはしない） */
+  min-height: var(--side-bot-min, 168px);
+}
+
+/* ★V244 (A-216): 低い窓で道具の設定が 1 行ぶん（34px）見えないときだけ（editor の fitLowSide が付ける）。下限を 2 行に */
+.side.low2 {
+  padding-bottom: 6px;
+}
+.side.low2 .side-bot {
+  min-height: var(--side-bot-min2, 105px); /* 見出し 29＋レイヤー 2 行 76（editor の LAYERS_MIN2_PX）／★V244b (A-224): 測った値（105 より小さくはしない） */
+}
+.side.low2-nofade .side-fade {
+  display: none;
 }
 
 .side-secbody {
@@ -1705,7 +1814,7 @@ svg.icon {
    行ごとに吸い付いてスクロールする＝止まった所では、見えている見本は真ん中が枠の中・真ん中が切れた見本は見えない（V197 と同じ性質）。
    見本の大きさの式は前と同じ（.pal の --pal-cols・--pal-gap・中身の幅）。スクロールバーは出さず（幅を変えない）、続きがある端に線を出す */
 .pal-rows {
-  --sw: calc((100cqw - (var(--pal-cols) - 1) * var(--pal-gap)) / var(--pal-cols));
+  --sw: calc((100cqw - var(--pal-bar) - (var(--pal-cols) - 1) * var(--pal-gap)) / var(--pal-cols));
   box-sizing: border-box;
   margin: -4px;
   padding: 4px;
@@ -1715,11 +1824,22 @@ svg.icon {
   overscroll-behavior: contain;
   scroll-snap-type: y mandatory;
   scroll-padding-block: 4px;
-  scrollbar-width: none;
+  /* ★V243 (A-141・REQ_pc_next §2): 見える段より多いとき細いスクロールバーを出す。溝はいつも空けておく（scrollbar-gutter）ので、
+     バーが出たり消えたりしても見本の大きさは変わらない（--sw は溝のぶんを引いた幅から決める）。行ごとに吸い付く送り方と、続きがある端の線は今のまま */
+  scrollbar-gutter: stable;
 }
 
 .pal-rows::-webkit-scrollbar {
-  display: none;
+  width: 6px;
+}
+
+.pal-rows::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.pal-rows::-webkit-scrollbar-thumb {
+  background: var(--line);
+  border-radius: 999px;
 }
 
 /* 色の段の最後の枠（よく使う色）は下へはみ出さない（-4px のぶん色の段があふれて、細いスクロールバーで見本が縮んでいた） */
@@ -1745,6 +1865,107 @@ svg.icon {
 
 .side.fold-col .side-colbody {
   display: none;
+}
+
+/* ★V243 (A-140・REQ_pc_next §3): 上段の道具のスクロールと下段のレイヤーは、ペンと指の引きずりを WebView2 に「中身を動かす」として使わせない
+   （つまみを引くと中身が逆向きにも動いてガタついていた見込み）。ペンと指の送りは editor の bindPenScroll が持つ（つまみはペンに付いてくる・
+   中身を引くと今までと同じ向きに送る）。色の帯とよく使う色（.pal-rows）は今のまま（ペンで中を動かせる・V215） */
+#ed-side-topbody,
+#ed-side-botbody {
+  touch-action: none;
+}
+
+/* ★V243 (A-139・A-141・REQ_pc_next §2 案1・詰めた帯): 表示と描き味の帯。上段の最後（道具のスクロールの外）＝いつも見える。
+   1 行目＝透かすの段数と向き・2 行目＝手ブレ・筆圧・格子のチップ（V244 で方眼が 4 つ目に入る＝チップは同じ幅で並ぶ）。色は今の色の変数だけ */
+.side-band {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 0 2px;
+  border-top: 2px dashed var(--line);
+  container-type: inline-size;
+}
+
+.side-band .band-r1 {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.side-band .band-r1 > .tog {
+  flex: none;
+  font-weight: 800;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.side-band .band-r1 > .oni {
+  flex: 4;
+  min-width: 0;
+  gap: 3px;
+}
+
+.side-band .band-r1 > .oni-dir {
+  flex: 3;
+}
+
+.side-band .band-sep {
+  flex: none;
+  width: 2px;
+  height: 20px;
+  background: var(--line);
+  border-radius: 1px;
+}
+
+.side-band .oni .lv {
+  height: 26px;
+  min-width: 0;
+  padding: 0;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.side-band .band-r2 {
+  display: flex;
+  gap: 3px;
+  min-width: 0;
+}
+
+.side-band .feelchip {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 26px;
+  padding: 0 2px;
+  border: 2px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 800;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.side-band .feelchip.on {
+  background: var(--yellow);
+  color: var(--ink-on-accent); /* ★V244 (A-215): 夜の紙では --ink がクリーム＝黄色の上で読めない */
+}
+
+.side-band .feelchip:active {
+  transform: scale(0.97);
+}
+
+/* 右の列が狭いとき（中身の幅 230px 未満＝幅 220 のあたり）は「透かす」の字を隠す（説明に残る） */
+@container (max-width: 230px) {
+  .side-band .band-r1 > .tog {
+    display: none;
+  }
 }
 
 /* 段を畳んだとき: 見出しだけ残して相手が伸びる（見出しが残るので戻し方が分かる） */
@@ -1853,8 +2074,8 @@ svg.icon {
 .sz {
   flex: 1;
   height: 32px;
-  border: 3px solid var(--line);
-  border-radius: 9px;
+  border: 2px solid var(--line);
+  border-radius: 8px;
   background: var(--panel);
   display: flex;
   align-items: center;
@@ -1873,23 +2094,34 @@ svg.icon {
   background: var(--yellow);
 }
 
+/* ★V244 (A-219・REQ_pc_next §7-1 の 6): ペンの種類は名前のボタン（種類が増えても名前で分かる・名前は切らない） */
 .tex {
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
-  gap: 5px;
+  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+  gap: 4px;
 }
 
 .tx {
-  aspect-ratio: 1;
-  border: 3px solid var(--line);
-  border-radius: 9px;
+  height: 30px;
+  min-width: 0;
+  padding: 0;
+  /* ★V244b (A-224): 名前が 1 行に入らないとき（幅の広い書体・狭い列）は、語の切れ目で 2 行に折る（高さ 30 のまま・切らない）。
+     語の中では折らない（M6-5 Q-5）。日本語・中国語・韓国語も字の間では折らない（括弧の前などで折る）。それでも入らない長い語だけ途中で折る */
+  white-space: normal;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  line-height: 1.05;
+  text-align: center;
+  border: 2px solid var(--line);
+  border-radius: 8px;
   background: var(--panel);
   color: var(--ink);
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 14px;
+  font-size: 11px;
+  font-weight: 800;
   font-family: inherit;
 }
 
@@ -1897,70 +2129,54 @@ svg.icon {
   background: var(--yellow);
 }
 
-/* M5-4: ブラシのトーンパターンピッカー（3DS風2列・大小並び） */
+/* ★V244 (A-219・REQ_pc_next §7-1): ブラシ・塗り・消しゴムのトーン＝小さな四角の並び。1 行の数は幅で決まる（右の列 324 で 8・268 で 7・220 で 5） */
 .tex.tonegrid {
-  grid-template-columns: repeat(2, 1fr);
-  gap: 6px;
+  grid-template-columns: repeat(auto-fill, minmax(30px, 1fr));
+  gap: 3px; /* 4px だと、既定の幅 268（スクロールバーを除いた中身 229px）で 7 つに 5px 足りず 6 つになる */
 }
 
 .tone-btn {
-  border: 3px solid var(--line);
-  border-radius: 9px;
+  border: 2px solid var(--line);
+  border-radius: 6px;
   background: var(--panel);
   cursor: pointer;
-  padding: 4px;
+  padding: 0;
   display: flex;
   align-items: center;
   justify-content: center;
+  overflow: hidden;
+}
+.tex.tonegrid > .tone-btn {
+  aspect-ratio: 1;
+  min-width: 0;
 }
 
+/* 見本の大きさ（CSS の px）は editor の paintDotPreview が物理の画素から決める（1 ドット＝整数の画素）。**ここで幅と高さを書かない**＝伸ばさない */
 .tone-btn canvas {
-  /* V158 (L-3): 48×16 バッキング → ×2 整数拡大（ドット感維持）。
-     正方形 64×64 から横長 96×32 にして、1つあたりの高さを 78px → 46px に */
-  width: 96px;
-  height: 32px;
+  flex: none;
   image-rendering: pixelated;
 }
 
 .tone-btn.on {
   background: var(--yellow);
+  border-color: var(--yellow);
   outline: 2px solid var(--orange);
   outline-offset: -1px;
 }
 
-/* M11-14b: ペアを持たない柄（ベタ・斜め格子）は2列ぶちぬきにして、
-   大/小のペアが同じ行に揃うようにする（REQ §9 の並びをそのまま2列に流すと
-   奇数の単品で以降のペアが全部行をまたぐ）。スウォッチは横長で柄が見える高さに */
-.tone-btn.tone-wide {
+/* V159 (G-2): マイ柄の見本は 64px の正方形のまま（利用者が描いた絵で、密度も向きも分からない＝縮めない）。
+   ★V244: 小さな四角の格子の外に、マイ柄だけの並びを持つ */
+.tex .tone-customs {
   grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+  gap: 6px;
 }
-
-/* M11-19→M11-24: トーンピッカーのグループ区切り。**文字は出さない**（「ざこメモの柄／メモアニマの柄」は
-   見れば分かるので削除・作者指摘）。2列グリッドを1行ぶち抜きにして後続のペアが行をまたがないのは
-   tone-wide と同じ理由。中身が空でも高さを持つよう height を指定する */
-.tone-sep {
-  grid-column: 1 / -1;
-  height: 1px;
-  background: var(--ink-soft);
-  margin: 4px 0 2px;
-  opacity: 0.25;
+.tone-btn.custom {
+  padding: 4px;
 }
-
-.tone-btn.tone-wide canvas {
-  width: 144px; /* 72×16 バッキング → ×2 整数拡大（通常の 32×32→64 と同じ倍率） */
-  height: 32px;
-}
-
-/* V159 (G-2): **マイ柄の見本だけ元の大きさに戻す**（v1.5.8 の巻き込み事故）。
-   V158 (L-3) で `.tone-btn canvas` を 96×32 にしたとき、マイ柄のチップまで巻き込んだ。
-   マイ柄のバッキングは 32×32 の**正方形**なので、96×32 は横に3倍・縦に1倍＝
-   **柄が横に引き伸ばされて潰れる**（作者スクショで確認）。
-   組み込みトーン22種は 8×8 の繰り返しで「横に何回か見えれば分かる」から縮めてよかったが、
-   マイ柄は**利用者が描いた絵**で、密度も向きも分からない＝縮めた時点で判別できなくなる。
-   32×32 → ×2 整数拡大の 64×64（M17 当時の寸法）に戻す。組み込みトーンの縮小は維持。 */
-.tone-btn.custom canvas {
-  width: 64px;
-  height: 64px;
+.tex.collapsed .tone-customs:not(:has(.on)) {
+  display: none;
 }
 
 /* M14 (S-3): 「種類/トーン」一覧の折りたたみ。閉じているときは選択中の1つ（.on）だけ残して
@@ -1975,14 +2191,12 @@ svg.icon {
   font-weight: 700;
 }
 .tex.collapsed .tone-btn:not(.on),
-.tex.collapsed .tx:not(.on),
-.tex.collapsed .tone-sep {
+.tex.collapsed .tx:not(.on) {
   display: none;
 }
 
 /* M17: マイ柄（カスタムトーン）。「マイ柄」見出し・🎨トグル行はグリッド1行ぶち抜き。
-   チップは既存トーンチップ（.tone-btn）と同じ見た目＝折りたたみ時も選択中だけ残る。
-   ペンの「種類」（6列グリッド）では 64px チップが収まらないので 3 列ぶん使う（2個/行）。 */
+   チップは既存トーンチップ（.tone-btn）と同じ見た目＝折りたたみ時も選択中だけ残る。 */
 .tex .tone-custom-head {
   grid-column: 1 / -1;
   font-size: 10px;
@@ -2021,9 +2235,6 @@ svg.icon {
   cursor: pointer;
   margin-bottom: 2px;
 }
-.tex:not(.tonegrid) .tone-btn.custom {
-  grid-column: span 3;
-}
 
 /* M16 (D-1): トーン欄の「コマでずらす」トグル行（トーングリッド先頭に1行ぶち抜き）。
    スイッチ＋ラベルを1行に。折りたたみ中も残す（トーン系の設定なので隠さない）。 */
@@ -2036,6 +2247,139 @@ svg.icon {
   margin-bottom: 2px;
 }
 
+/* ★V244 (A-222・REQ_pc_next §7-3): トーンとペンの種類を別のパネルで開く */
+.side h3 .kindtoggle {
+  margin-left: auto; /* 見出しの右端 */
+}
+.kindtoggle.on {
+  background: var(--yellow);
+  color: var(--ink-on-accent);
+}
+/* 開いている間の右の列: 選んでいる 1 つの 1 行。★V244b: 案内（どこで選べるか）が名前の横に入らなければ、案内ごと次の行へ
+   （「選べま／す」のように語の途中で折らない。次の行にも入らないときだけ折る） */
+.tex.kindone {
+  display: flex;
+  flex-wrap: wrap;
+  flex-shrink: 0; /* 道具の設定の中（縦の flex）で 30px に縮められて、次の行の案内がはみ出さない */
+  align-items: center;
+  gap: 2px 6px;
+  min-height: 30px;
+}
+.kindone-chip {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 2px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.kindone-chip canvas {
+  flex: none;
+  image-rendering: pixelated;
+}
+.kindone-name {
+  flex: none;
+  max-width: 60%;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kindone-note {
+  min-width: 0;
+  font-size: 10px;
+  line-height: 1.3;
+  color: var(--ink-soft);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+/* ★V244b (A-226・REQ_pc_next §9-1): トーンとペンの種類を並べた列（.ed-main の列 5・上から下まで）。カードの形は .card。
+   V244 の浮いたパネル（position: fixed・絵に重なる）はやめた。中の部品（.kp-bar・.kp-body・.kp-name）は別ウィンドウの頁も使う */
+.kp-dock {
+  grid-column: 5;
+  grid-row: 1 / span 3;
+  margin-right: var(--ed-split);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: var(--ink);
+}
+/* 右の列を畳んだとき・キャンバス集中の間は出さない（列の幅も 0＝applyLayout） */
+.ed-main.c-side .kp-dock {
+  display: none;
+}
+.kindpanel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  color: var(--ink);
+}
+.kp-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 36px;
+  padding: 0 4px 0 10px;
+  border-bottom: 2px solid var(--line);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.kp-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kp-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 10px;
+  touch-action: none; /* ペンと指の送りは editor の bindPenScroll（右の列と同じ） */
+  /* 溝（スクロールバーの掴める幅 14）はいつも空けておく＝バーが出たり消えたりしても 1 行に 6 つのまま */
+  scrollbar-gutter: stable;
+}
+/* ★V244b (A-226): 別ウィンドウの頁（kindpanel.html）。窓いっぱいに列と同じ部品を置く（枠と角は OS の窓が持つ） */
+body.kpw {
+  display: flex;
+  height: 100vh;
+  background: var(--panel);
+}
+.kp-win {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+/* 40px の四角が 1 行に 6 つ（並べた列の中身の幅 260＝列 298－枠 4－余白 20－溝 14。別ウィンドウは窓の幅に合わせて増える） */
+.kp-list.tonegrid {
+  grid-template-columns: repeat(auto-fill, 40px);
+  gap: 4px;
+}
+.kp-none {
+  grid-column: 1 / -1;
+  margin: 8px 2px;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+.kp-name {
+  flex: none;
+  height: 28px;
+  line-height: 26px;
+  padding: 0 12px;
+  border-top: 2px solid var(--line);
+  font-size: 12px;
+  font-weight: 800;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* M14 (S-1): ツール形式ストリップ（ツールボタン横の一時オーバーレイ）。出ている間だけキャンバスの外に浮く。
    ボタンは内容幅（.oni の flex:1 は無効化）。パネルの .oni/.lv/.sizes/.sz をそのまま流用して見た目を揃える。 */
 .toolstrip {
@@ -2046,8 +2390,8 @@ svg.icon {
   gap: 5px;
   padding: 6px;
   background: var(--panel);
-  border: 3px solid var(--line);
-  border-radius: 10px;
+  border: 2px solid var(--line);
+  border-radius: 8px;
   box-shadow: var(--shadow-float);
 }
 .toolstrip .oni {
@@ -2079,12 +2423,12 @@ svg.icon {
   border: 2px solid var(--line);
   border-radius: 7px;
   cursor: pointer;
-  box-shadow: 0 2px 0 rgba(var(--shadow-rgb), 0.25);
+  box-shadow: 0 1px 2px rgba(var(--shadow-rgb), 0.25);
   padding: 0;
 }
 
 .sw.on {
-  outline: 3px solid var(--orange);
+  outline: 2px solid var(--orange);
   outline-offset: 1px;
 }
 
@@ -2100,8 +2444,8 @@ svg.icon {
   display: flex;
   align-items: center;
   gap: 6px;
-  border: 3px solid var(--line);
-  border-radius: 10px;
+  border: 2px solid var(--line);
+  border-radius: 8px;
   padding: 4px 7px;
   margin-bottom: 4px;
   background: var(--panel);
@@ -2113,7 +2457,7 @@ svg.icon {
 }
 
 .lay.active {
-  outline: 3px solid var(--orange);
+  outline: 2px solid var(--orange);
   outline-offset: -1px;
 }
 
@@ -2212,7 +2556,7 @@ svg.icon {
 }
 
 .lay-folder.active {
-  outline: 3px solid var(--blue);
+  outline: 2px solid var(--blue);
   outline-offset: -1px;
 }
 
@@ -2230,7 +2574,7 @@ svg.icon {
 }
 
 .lay.droptarget {
-  outline: 3px dashed var(--green);
+  outline: 2px dashed var(--green);
   outline-offset: -1px;
 }
 
@@ -2243,8 +2587,8 @@ svg.icon {
 .lay.lay-dropzone::after {
   content: "";
   position: absolute;
-  inset: -3px;
-  border-radius: 10px;
+  inset: -2px;
+  border-radius: 8px;
   background: rgba(var(--blue-rgb), 0.12);
   pointer-events: none;
 }
@@ -2269,9 +2613,9 @@ svg.icon {
   font-size: 11px;
   font-weight: 800;
   padding: 3px 10px;
-  border-radius: 999px;
+  border-radius: 8px;
   opacity: 0.92;
-  box-shadow: var(--shadow);
+  box-shadow: 0 8px 24px rgba(var(--shadow-rgb), 0.18);
   white-space: nowrap;
   max-width: 240px;
   overflow: hidden;
@@ -2285,7 +2629,7 @@ svg.icon {
 /* V208 (A-120): レイヤーのドラッグのゴーストだけ 2 行（1 行目＝掴んでいる物・2 行目＝入る先）。
    フィルムのコマ・ライブラリのカードのゴーストは .drag-ghost のまま。長い名前は名前の所だけを切る */
 .lay-drag-ghost {
-  border-radius: 12px;
+  border-radius: 8px;
 }
 
 .lay-drag-ghost-head {
@@ -2325,7 +2669,7 @@ svg.icon {
   left: 2px;
   right: 2px;
   height: 0;
-  border-top: 3px solid var(--blue);
+  border-top: 2px solid var(--blue);
   border-radius: 3px;
   pointer-events: none;
   z-index: 5;
@@ -2350,7 +2694,7 @@ svg.icon {
   width: 44px;
   height: 24px;
   background: var(--paper2);
-  border: 3px solid var(--line);
+  border: 2px solid var(--line);
   border-radius: 999px;
   position: relative;
   cursor: pointer;
@@ -2412,9 +2756,9 @@ svg.icon {
   width: 20px;
   height: 20px;
   background: var(--panel);
-  border: 3px solid var(--line);
+  border: 2px solid var(--line);
   border-radius: 50%;
-  box-shadow: 0 2px 0 rgba(var(--shadow-rgb), 0.25);
+  box-shadow: 0 1px 2px rgba(var(--shadow-rgb), 0.25);
   pointer-events: none;
 }
 
@@ -2459,7 +2803,7 @@ svg.icon {
 .oni .lv {
   flex: 1;
   height: 30px;
-  border: 3px solid var(--line);
+  border: 2px solid var(--line);
   border-radius: 8px;
   background: var(--panel);
   color: var(--ink);
@@ -2474,6 +2818,7 @@ svg.icon {
 
 .oni .lv.on {
   background: var(--yellow);
+  color: var(--ink-on-accent); /* ★V244 (A-215): `.oni .lv` の --ink が、上の `.lv.on`（V171）に勝っていた */
 }
 
 /* M11-22: 倍率ボタンの「おすすめ」バッジ（書き出し・画像で保存の ×4）。ボタン内にインラインで並ぶだけ
@@ -2484,7 +2829,7 @@ svg.icon {
   font-weight: 800;
   line-height: 1;
   padding: 2px 6px;
-  border-radius: 999px;
+  border-radius: 6px;
   background: var(--orange);
   color: var(--panel);
 }
@@ -2599,9 +2944,9 @@ input[type="text"] {
   gap: 6px;
   padding: 8px;
   background: var(--panel);
-  border: 3px solid var(--line);
-  border-radius: 12px;
-  box-shadow: var(--shadow);
+  border: 2px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(var(--shadow-rgb), 0.18);
   min-width: 150px;
 }
 
@@ -2653,8 +2998,8 @@ input[type="text"] {
   height: 100%;
   max-height: 240px;
   aspect-ratio: 320/240;
-  border: 3px solid var(--line);
-  border-radius: 10px;
+  border: 2px solid var(--line);
+  border-radius: 8px;
   box-shadow: none;
   z-index: auto;
 }
@@ -2688,7 +3033,7 @@ input[type="text"] {
      文字色（--ink）ではなく**帯の色**として持つ。明るい配色では従来と同じ #2c2621。
      --ink をそのまま使っていると、夜の紙で帯だけクリーム色に反転してしまう */
   background: var(--film-bg);
-  border-radius: 10px;
+  border-radius: 8px;
   min-height: 0;
   min-width: 0; /* M11-18: 横並び（tl-body）の中でも F-0（帯が親を押し広げない） */
 }
@@ -2716,7 +3061,7 @@ input[type="text"] {
     117px
   );
   aspect-ratio: 320/240;
-  border: 3px solid var(--panel);
+  border: 2px solid var(--panel);
   border-radius: 6px;
   background: var(--panel);
   position: relative;
@@ -2727,7 +3072,7 @@ input[type="text"] {
 
 .fr.on {
   border-color: var(--yellow);
-  outline: 3px solid var(--yellow);
+  outline: 2px solid var(--yellow);
 }
 
 /* M3.3: フィルムの範囲選択（Shift+クリック） */
@@ -2776,7 +3121,7 @@ input[type="text"] {
     78px
   );
   aspect-ratio: 320/240;
-  border: 3px dashed var(--panel);
+  border: 2px dashed var(--panel);
   border-radius: 6px;
   background: transparent;
   color: var(--panel);
@@ -2811,9 +3156,9 @@ input[type="text"] {
 
 .modal-box {
   background: var(--panel);
-  border: 3px solid var(--line);
-  border-radius: 16px;
-  box-shadow: 0 6px 0 rgba(var(--shadow-rgb), 0.3);
+  border: 2px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 8px 24px rgba(var(--shadow-rgb), 0.18);
   padding: 20px;
   max-width: calc(100vw - 32px); /* M6-6 R-1: 画面からはみ出さない保険 */
   min-width: 340px;
@@ -2829,8 +3174,8 @@ input[type="text"] {
 .modal-input {
   width: 100%;
   font: inherit;
-  border: 3px solid var(--line);
-  border-radius: 10px;
+  border: 2px solid var(--line);
+  border-radius: 8px;
   padding: 8px 10px;
   margin-bottom: 14px;
 }
@@ -2885,8 +3230,8 @@ input[type="text"] {
 .modal-field input {
   flex: 1;
   font: inherit;
-  border: 3px solid var(--line);
-  border-radius: 10px;
+  border: 2px solid var(--line);
+  border-radius: 8px;
   padding: 6px 8px;
   min-width: 0;
 }
@@ -2917,11 +3262,11 @@ input[type="text"] {
   font-size: 11px;
   font-weight: 800;
   padding: 2px 9px;
-  border-radius: 999px;
+  border-radius: 6px;
   pointer-events: none;
   white-space: nowrap;
   opacity: 0.92;
-  box-shadow: var(--shadow);
+  box-shadow: none;
 }
 
 /* M11-8 P-3: 選択範囲ランチャー（選択範囲の下に浮かぶバー）。
@@ -2934,8 +3279,8 @@ input[type="text"] {
   padding: 3px;
   background: var(--panel);
   border: 1px solid var(--paper2);
-  border-radius: 10px;
-  box-shadow: var(--shadow);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(var(--shadow-rgb), 0.18);
   /* ペンでの操作をブラウザのパン/ズームに奪われないようにする（.thumb/.fr で踏んだのと同じ轍） */
   touch-action: none;
 }
@@ -2976,7 +3321,7 @@ input[type="text"] {
   max-height: 46vh;
   overflow: auto;
   border: 2px solid var(--paper2);
-  border-radius: 10px;
+  border-radius: 8px;
   padding: 4px 6px;
   margin: 8px 0;
   background: var(--paper);
@@ -3034,7 +3379,7 @@ input[type="text"] {
 /* M11-15: 同じキーを共有している道具の行（巡回グループ）。左に帯を出して見分ける */
 .keymap-menu .km-row.km-shared {
   background: color-mix(in srgb, var(--yellow) 22%, transparent);
-  border-left: 3px solid var(--orange);
+  border-left: 2px solid var(--orange);
   padding-left: 5px;
   border-radius: 6px;
 }
@@ -3049,7 +3394,7 @@ input[type="text"] {
    ⚠ 黙って外さない（作者決定）。印と理由を出すだけで、割り当ては触らない */
 .keymap-menu .km-row.km-clash {
   background: color-mix(in srgb, var(--red) 18%, transparent);
-  border-left: 3px solid var(--red);
+  border-left: 2px solid var(--red);
   padding-left: 5px;
   border-radius: 6px;
 }
@@ -3125,8 +3470,8 @@ input[type="text"] {
   aspect-ratio: 4 / 3;
   margin: 0 auto 12px;
   background: var(--panel);
-  border: 3px solid var(--line);
-  border-radius: 10px;
+  border: 2px solid var(--line);
+  border-radius: 8px;
   cursor: pointer;
 }
 
@@ -3142,8 +3487,8 @@ input[type="text"] {
   width: 100%;
   height: 170px;
   background: var(--panel);
-  border: 3px solid var(--line);
-  border-radius: 10px;
+  border: 2px solid var(--line);
+  border-radius: 8px;
   margin-bottom: 10px;
   cursor: ew-resize;
   touch-action: none;
@@ -3191,7 +3536,7 @@ input[type="text"] {
   align-items: center;
   gap: 7px;
   border: 2px solid var(--line);
-  border-radius: 9px;
+  border-radius: 8px;
   padding: 3px 8px;
   margin-bottom: 5px;
   background: var(--panel);
@@ -3259,8 +3604,8 @@ input[type="text"] {
   grid-column: 1 / -1;
   text-align: center;
   padding: 28px 12px;
-  border: 3px dashed var(--ink);
-  border-radius: 12px;
+  border: 2px dashed var(--ink);
+  border-radius: 8px;
   color: var(--ink-soft);
 }
 
@@ -3281,8 +3626,8 @@ input[type="text"] {
 
 .guide-hl {
   position: fixed;
-  border: 3px solid var(--yellow);
-  border-radius: 12px;
+  border: 2px solid var(--yellow);
+  border-radius: 8px;
   box-shadow: 0 0 0 9999px rgba(var(--scrim-rgb), 0.6);
   pointer-events: none;
 }
@@ -3290,9 +3635,9 @@ input[type="text"] {
 .guide-bubble {
   position: fixed;
   background: var(--panel);
-  border: 3px solid var(--line);
-  border-radius: 14px;
-  box-shadow: 0 5px 0 rgba(var(--shadow-rgb), 0.35);
+  border: 2px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 8px 24px rgba(var(--shadow-rgb), 0.18);
   padding: 14px 16px;
 }
 
@@ -3356,7 +3701,7 @@ input[type="text"] {
 
 .set-sec {
   border: 2px solid var(--line);
-  border-radius: 10px;
+  border-radius: 8px;
   padding: 10px 12px;
   margin-bottom: 10px;
   background: var(--panel);
@@ -3401,7 +3746,7 @@ input[type="text"] {
   color: var(--panel);
   font-weight: 700;
   font-size: 13px;
-  border-radius: 999px;
+  border-radius: 8px;
   padding: 8px 18px;
   opacity: 0;
   transform: translateY(8px);
@@ -3422,7 +3767,7 @@ input[type="text"] {
    押せるのはこの形のトーストだけ（#toast-host そのものはクリックを素通しのまま） */
 .toast.toast-act {
   white-space: normal;
-  border-radius: 14px;
+  border-radius: 12px;
   padding: 8px 14px 10px;
 }
 /* 押せるのは出ている間だけ（消えかけの 0.3 秒のフェード中は、下の物を押せるよう素通しに戻す） */
@@ -3512,7 +3857,7 @@ input[type="text"] {
   max-width: 100%;
   image-rendering: pixelated;
   background: var(--panel);
-  border: 3px solid var(--line);
+  border: 2px solid var(--line);
   border-radius: 8px;
 }
 .imgimp-pager {
@@ -3553,7 +3898,7 @@ input[type="text"] {
   padding: 0;
 }
 .ii-sw.on {
-  outline: 3px solid var(--accent, var(--orange-2));
+  outline: 2px solid var(--accent, var(--orange-2));
   outline-offset: 1px;
 }
 .ii-swatches input[type="color"] {
@@ -3662,9 +4007,9 @@ input[type="text"] {
   gap: 8px;
   padding: 8px 14px;
   background: var(--panel);
-  border: 3px solid var(--line);
-  border-radius: 999px;
-  box-shadow: 0 3px 0 rgba(var(--shadow-rgb), 0.25);
+  border: 2px solid var(--line);
+  border-radius: 8px;
+  box-shadow: none;
   font-size: 12px;
   font-weight: 800;
   color: var(--ink);
@@ -3766,5 +4111,5 @@ input[type="text"] {
   white-space: normal;
   text-align: left;
   line-height: 1.5;
-  border-radius: 12px;
+  border-radius: 8px;
 }

@@ -85,7 +85,7 @@ export const MOBILE_COMMANDS: Readonly<Record<string, string | null>> = {
   "edit.pickColor": null, // PC は修飾キー＋クリックで 1 回拾う（ポインタの割り当て）。モバイルは長押しのスポイト（親§6-3）
   "file.save": "save", // 保存（右の列の保存と同じ道）
   "file.saveAs": "saveAs", // 別名で保存（その他のメニューと同じ道）
-  "file.export": null, // 書き出しは M-4（画面の札も押せない）
+  "file.export": "export", // ★V253a (A-285): 書き出し（画面の［書き出し］と同じ道）
   "file.image": null, // 画像の取り込みは M-4（その他のメニューの札も押せない）
   "file.audio": null, // 音声は M-4（その他のメニューの札も押せない）
   "app.settings": "settings", // 設定を開く（その他のメニューの［設定］と同じ道）

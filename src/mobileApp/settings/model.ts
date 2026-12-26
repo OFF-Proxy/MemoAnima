@@ -266,11 +266,12 @@ export function rowsFor(section: SectionId, from: "editor" | "library"): RowSpec
     case "about":
       return [
         { id: "app", kind: "about" },
-        { id: "terms", kind: "disabled" },
-        { id: "privacy", kind: "disabled" },
-        { id: "external", kind: "disabled" },
-        { id: "licenses", kind: "disabled" },
+        { id: "terms", kind: "plain" }, // ★V246f: 押せる（箱で説明と URL・Android は［ブラウザで開く］）
+        { id: "privacy", kind: "plain" }, // ★V246d: 押せる（箱で要点と全文の URL）
+        { id: "external", kind: "plain" }, // ★V246f: 同じ
+        { id: "licenses", kind: "plain" }, // ★V246d: 押せる（箱でソースの置き場と許諾）
         { id: "guide", kind: "disabled" },
+        { id: "diag", kind: "plain" }, // ★V245w: 動作の記録（箱で説明と共有）
         { id: "disclaimer", kind: "note" },
       ];
   }

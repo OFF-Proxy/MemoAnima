@@ -728,6 +728,10 @@ body {
   background: var(--panel);
   flex: none;
 }
+/* ★V252a: 夜の紙で紙が透明の作品は、見本の地を明るくする（地の色のままだと黒い線が見えない。紙の色があれば JS が上に入れる） */
+:root[data-theme="dark"] .mb-lthumb {
+  background: var(--ink);
+}
 .mb-lname {
   font-size: 15px;
   white-space: nowrap;
@@ -1934,4 +1938,242 @@ input.mb-range {
   content: "";
   position: absolute;
   inset: -6px -2px -10px;
+}
+
+/* =====================================================================================
+   ★V252a (A-282): レイヤーの行の印と［⋯］・［選択］の丸・一覧の下の操作の段（色は変数だけ）
+   ===================================================================================== */
+.mb-lnamecol {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  gap: 2px;
+}
+.mb-lnamecol > .mb-lname {
+  max-width: 100%;
+}
+.mb-lmarks {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 14px;
+  color: var(--ink-soft);
+}
+.mb-lmark {
+  display: inline-flex;
+}
+.mb-lmark > svg {
+  width: 14px;
+  height: 14px;
+}
+.mb-lmark.mb-faded {
+  opacity: 0.35;
+}
+.mb-ldot {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--sw, var(--panel));
+}
+.mb-lmore {
+  flex: none;
+}
+.mb-lcircle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 2px solid var(--line);
+  border-radius: 50%;
+}
+.mb-lcircle > svg {
+  width: 14px;
+  height: 14px;
+}
+.mb-lcheck.mb-on > .mb-lcircle {
+  border-color: var(--orange);
+  background: var(--orange);
+  color: var(--ink-on-accent);
+}
+.mb-lselect[aria-pressed="true"] {
+  background: var(--yellow);
+  color: var(--ink-on-accent);
+}
+/* 一覧の下の操作の段: パネルを送っても下に残る。一覧を掴んで運んでいる間は、行き先が隠れないように下へ戻す */
+.mb-lside {
+  display: contents;
+}
+.mb-lside > * {
+  flex: none;
+}
+.mb-lbar {
+  position: sticky;
+  bottom: calc(0px - var(--mb-pad-b, 12px));
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 0 var(--mb-pad-b, 12px);
+  border-top: 2px solid var(--sep);
+  background: var(--panel);
+}
+.mb-panel.mb-rowdrag .mb-lbar {
+  position: static;
+}
+.mb-lscroll {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mb-lops {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.mb-lcount {
+  font-size: 13px;
+  font-weight: 700;
+}
+.mb-lop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  /* ★V252a: 語の途中で折らない（韓国語は空白で・日本語と中国語は 1 行。入らないときだけどこでも） */
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  min-height: 48px;
+  padding: 3px 2px;
+  font-size: 11px;
+  line-height: 1.2;
+  text-align: center;
+  overflow-wrap: break-word;
+}
+/* ★V252a: 辞書に改行を入れた名前（日本語の［新しい／レイヤーに］）は、そこで 2 行にする */
+.mb-lop.mb-lpastenew > span:not(.mb-ic) {
+  white-space: pre-line;
+}
+.mb-lop > svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+.mb-lop.mb-on {
+  background: var(--yellow);
+  color: var(--ink-on-accent);
+}
+.mb-lop.mb-off {
+  opacity: 0.45;
+}
+.mb-lop.mb-warn {
+  background: var(--warn-bg);
+}
+.mb-selbadge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--orange);
+  color: var(--ink-on-accent);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+  pointer-events: none;
+}
+button.mb-tool:has(> .mb-selbadge),
+button.mb-phlayer:has(> .mb-selbadge) {
+  position: relative;
+}
+
+/* ★V252a (A-282): マイ柄の見本・色を消す段・紙の色の 6 色と透明 */
+.mb-custom canvas {
+  width: 32px;
+  height: 32px;
+}
+.mb-customdel {
+  min-height: 44px;
+}
+.mb-paper {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mb-paperpal {
+  grid-template-columns: repeat(auto-fill, minmax(40px, 1fr));
+}
+.mb-lpanel .mb-panel-title {
+  white-space: nowrap;
+}
+/* 横の iPad（パネル 300）: 頭は数を出さず、＋とフォルダを 38 に（当たりは 44）。切り替えと選ぶ形の段は 2 列で印と名前を横に並べる */
+.mb-shape-wide .mb-lpanel > .mb-panel-head {
+  gap: 4px;
+}
+.mb-shape-wide .mb-lpanel > .mb-panel-head > .mb-soft {
+  display: none;
+}
+.mb-shape-wide .mb-lpanel > .mb-panel-head > .mb-lselect {
+  padding: 0 6px;
+  font-size: 12px;
+  min-width: 44px;
+}
+.mb-shape-wide .mb-lpanel > .mb-panel-head > .mb-sq:not(.mb-close) {
+  position: relative;
+  width: 38px;
+}
+.mb-shape-wide .mb-lpanel > .mb-panel-head > .mb-sq:not(.mb-close)::before {
+  content: "";
+  position: absolute;
+  inset: 0 -3px;
+}
+.mb-shape-wide .mb-ltogs,
+.mb-shape-wide .mb-lbar-sel .mb-lops {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.mb-shape-wide .mb-ltogs > .mb-lop,
+.mb-shape-wide .mb-lbar-sel .mb-lop {
+  flex-direction: row;
+  gap: 6px;
+  min-height: 40px;
+  font-size: 12px;
+}
+/* 縦の iPad（パネルは横に長く低い）: 左に一覧、右に不透明度と操作の段（送っても右の列は残る） */
+.mb-shape-medium .mb-panel.mb-lpanel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 340px);
+  grid-auto-rows: max-content;
+  column-gap: 14px;
+  align-content: start;
+}
+.mb-shape-medium .mb-lpanel > .mb-panel-head {
+  grid-column: 1 / -1;
+}
+.mb-shape-medium .mb-lpanel > .mb-layers {
+  grid-column: 1;
+}
+.mb-shape-medium .mb-lpanel > .mb-lside {
+  grid-column: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-self: start;
+  position: sticky;
+  top: 0;
+}
+.mb-shape-medium .mb-lpanel .mb-lbar {
+  position: static;
+  padding: 6px 0 0;
+}
+.mb-shape-medium .mb-lpanel .mb-lop {
+  min-height: 44px;
 }

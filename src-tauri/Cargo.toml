@@ -37,6 +37,10 @@ hex = "0.4"
 # V207 (T): 2.14 より前へ戻さない。署名の版の確かめ（tauri.conf.json の requireSignedVersion）は 2.12 から
 #  （lib.rs の v207_tests が設定として読まれることを確かめる）。新しくない版なら check() が先に null を返す形は 2.14 から
 tauri-plugin-updater = "2.14"
+# ★V247b: 同期の共通のコード（src/sync/）の PC 用の口。**機能の印 sync-dev の内側だけ**（製品のビルドには入らない）。
+#  reqwest は更新の部品が使っている版と同じ（blocking を足す）。rustls と ring も更新の部品と同じ版（新しい包みは増えない）
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring"], optional = true }
 
 # ★V230 (A-148): アプリを 1 つにする（2 つ目に起動したものは引数を 1 つ目へ渡して終わる）。**Windows のビルドだけ**
 #  （Mac は Finder が開いているアプリへ渡す形＝RunEvent::Opened だけで受ける・要件 §0-2 の C-4）。Tauri 2.12 で使える一番新しい版
@@ -69,6 +73,11 @@ optional = true
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
 
+# ★V247b: 作品の番号の乱数（機能の印 sync-dev の内側だけ。今の木にある版）
+[dependencies.getrandom]
+version = "0.3"
+optional = true
+
 [dev-dependencies]
 flate2 = "1"
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
@@ -82,7 +91,13 @@ mobile-harness = ["dep:flate2", "dep:icu_normalizer", "dep:libc"]
 # V211 (M-1b): 確かめ画面（開発用）の命令・試験用のライブラリ・故障を起こす口。モバイルのビルドで印を立てたときだけ
 #  （scripts/mobile_build.ts の --devcheck。画面の側は vite.mobile.config.ts の __MOBILE_DEVCHECK__）。依存は足さない
 mobile-devcheck = []
+# ★V247b: 同期の共通のコード（画面なし・製品に出ない）。lib.rs の sync と、検査用の実行ファイル examples/v247b_sync.rs だけが使う
+sync-dev = ["dep:flate2", "dep:getrandom", "dep:reqwest", "dep:rustls"]
 
 [[example]]
 name = "v202_mobile_harness"
 required-features = ["mobile-harness"]
+
+[[example]]
+name = "v247b_sync"
+required-features = ["sync-dev"]

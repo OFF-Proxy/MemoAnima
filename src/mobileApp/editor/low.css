@@ -219,3 +219,96 @@
 .mb-shape-low .mb-undobadge {
   top: var(--mb-toast-top, 48px);
 }
+
+/* ★V245g (D-M3-47)・★V245j (D-M3-48): ツールの並びの薄い側は phone.css の .mb-fade-l／.mb-fade-r（縦も横も同じ決まり） */
+
+/* ★V252a (A-282): 低（スマホの横・パネル幅 240）の操作の段は 1 行で横に送る。行の［⋯］と目は 36 に詰める（当たりは 44 のまま） */
+.mb-shape-low .mb-panel {
+  --mb-pad-b: 10px;
+}
+.mb-shape-low .mb-lbar > .mb-lscroll {
+  flex-direction: row;
+  align-items: stretch;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  touch-action: pan-x;
+}
+.mb-shape-low .mb-lbar > .mb-lscroll::-webkit-scrollbar {
+  display: none;
+}
+.mb-shape-low .mb-lscroll > .mb-lops {
+  display: contents;
+}
+.mb-shape-low .mb-lbar .mb-lop {
+  flex: 0 0 auto;
+  min-width: 56px;
+  padding: 3px 10px;
+  white-space: nowrap;
+}
+.mb-shape-low .mb-lscroll > .mb-lcount {
+  align-self: center;
+  flex: 0 0 auto;
+}
+/* ★V253a: 横もスマホの半分のシート（phone.css）と同じ順 */
+.mb-shape-low .mb-lbar:not(.mb-lbar-sel) .mb-lop { order: 25; }
+.mb-shape-low .mb-lbar .mb-lop.mb-lclip { order: 10; }
+.mb-shape-low .mb-lbar .mb-lop.mb-lcopy { order: 20; }
+.mb-shape-low .mb-lbar .mb-lop.mb-lpaste { order: 30; }
+.mb-shape-low .mb-lbar .mb-lop.mb-lpasteover { order: 40; }
+.mb-shape-low .mb-lbar .mb-lop.mb-llock { order: 50; }
+.mb-shape-low .mb-lbar .mb-lop.mb-lshared { order: 60; }
+.mb-shape-low .mb-lbar .mb-lop.mb-ltint { order: 70; }
+.mb-shape-low .mb-lbar .mb-lop.mb-lpastenew { order: 80; }
+.mb-shape-low .mb-lbar .mb-lop.mb-lpasteall { order: 90; }
+.mb-shape-low .mb-lbar .mb-lop.mb-lmerge { order: 100; }
+.mb-shape-low .mb-lbar .mb-lop.mb-ldelete { order: 110; }
+.mb-shape-low .mb-lrow {
+  gap: 4px;
+  padding-right: 2px;
+}
+.mb-shape-low .mb-lrow > .mb-eye {
+  position: relative;
+  width: 36px;
+}
+.mb-shape-low .mb-lrow > .mb-eye::before {
+  content: "";
+  position: absolute;
+  inset: 0 -4px;
+}
+.mb-shape-low .mb-lthumb {
+  width: 40px;
+  height: 32px;
+}
+.mb-shape-low .mb-lname {
+  font-size: 13px;
+}
+/* 低のレイヤーのパネル: 題は読み上げだけ（幅 240 に題は入らない）・段は名前だけの 44・行は 52 */
+.mb-shape-low .mb-lpanel > .mb-panel-head > .mb-panel-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.mb-shape-low .mb-lpanel > .mb-panel-head {
+  justify-content: flex-end;
+}
+.mb-shape-low .mb-lpanel > .mb-panel-head > .mb-lselect {
+  margin-right: auto;
+}
+.mb-shape-low .mb-lbar .mb-lop {
+  min-height: 44px;
+}
+.mb-shape-low .mb-lbar .mb-lop > .mb-ic {
+  display: none;
+}
+.mb-shape-low .mb-lpanel .mb-layers > .mb-lrow {
+  height: 52px;
+}
+.mb-shape-low .mb-lpanel .mb-layers {
+  gap: 4px;
+}
+.mb-shape-low .mb-selbadge {
+  top: 0;
+}

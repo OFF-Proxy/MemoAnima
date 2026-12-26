@@ -13,7 +13,11 @@ import { presetName } from "../../keymap";
 import type { MobileIconId } from "../../mobile/icons";
 import { mt, type MbKey } from "../i18n";
 import { pressureCurve } from "../input/router";
-import { dialogOpen, toast } from "../ui/dialogs";
+import { diagLogBox } from "./diagBox";
+import { diagBoxEnv } from "./diag";
+import { stamp, strokeSegment, type PenOptions } from "../../editor/raster";
+import { W, H } from "../../editor/model";
+import { dialogOpen, openDialog, toast } from "../ui/dialogs";
 import { btn, h, icon, txt } from "../ui/dom";
 import { holdBackground, type InertNode } from "../ui/modalInert";
 import { screenSize, safeInsets } from "../view/screen";
@@ -104,6 +108,44 @@ export function soonBtn(cls: string, name: string, ...kids: (Node | string | nul
   return b;
 }
 
+/** ★V246d: ギャラリーの口があるか（galleryScreen.ts の handler() と同じ見方。あちらは設定の部品を読むので、ここで重ねて読まない） */
+export function galleryPortPresent(): boolean {
+  const w = window as unknown as { webkit?: { messageHandlers?: { mbGallery?: unknown } }; mbGallery?: { postMessage?: unknown } };
+  return !!w.webkit?.messageHandlers?.mbGallery || typeof w.mbGallery?.postMessage === "function";
+}
+
+/** ★V246d: 設定の「このアプリについて」の［プライバシーポリシー］［ライセンス］の箱。要点の文（ギャラリーが使えない形・使える形）と、全文の URL を選んでコピーできる字で出す（外のアプリで開く口は足さない） */
+export async function legalBox(kind: "privacy" | "licenses" | "terms" | "external"): Promise<unknown> {
+  const sel = (s: string): HTMLElement => {
+    const e = h("div", "mb-dialog-body", s);
+    e.style.userSelect = "text";
+    (e.style as unknown as Record<string, string>).webkitUserSelect = "text";
+    return e;
+  };
+  const title = mt(kind === "privacy" ? "mb.set.about.privacy.title" : kind === "terms" ? "mb.set.about.terms.title" : kind === "external" ? "mb.set.about.external.title" : "mb.set.about.licenses.title");
+  const body =
+    kind === "privacy"
+      ? [mt(galleryPortPresent() ? "mb.set.privacy.gallery.msg" : "mb.set.privacy.local.msg"), sel(mt("mb.set.privacy.url.msg"))]
+      : kind === "terms"
+        ? [mt("mb.set.terms.msg"), sel(mt("mb.set.terms.url.msg"))]
+        : kind === "external"
+          ? [mt("mb.set.external.msg"), sel(mt("mb.set.external.url.msg"))]
+          : [sel(mt("mb.set.license.body"))];
+  // ★V246f (部D): Android だけ［ブラウザで開く］（押したときだけ OS のブラウザを開く。箱を開いただけでは何も開かない・iOS は説明と URL の字だけ）
+  const open = diagBoxEnv()?.open;
+  const canOpen = !!open && kind !== "licenses";
+  const buttons: { label: string; value: string }[] = canOpen ? [{ label: mt("mb.set.legal.open.btn"), value: "open" }, { label: t("common.close.btn"), value: "close" }] : [{ label: t("common.close.btn"), value: "close" }];
+  const r = await openDialog({ title: title, body: body, buttons, dismiss: "close" }); // ★V246f: 外から閉じる（戻るボタン）は［閉じる］の値＝開かない
+  if (canOpen && r.value === "open") {
+    try {
+      await open!(kind as "terms" | "privacy" | "external");
+    } catch {
+      toast(mt("mb.set.legal.openfail.msg"));
+    }
+  }
+  return r;
+}
+
 let screensRoot: HTMLElement | null = null;
 /** 設定とライブラリを置く根（body の直下・確認とお知らせの層より前） */
 export function screensHost(): HTMLElement {
@@ -191,12 +233,19 @@ export function openSettings(deps: SettingsDeps): SettingsHandle {
       );
       const pic = h("span", `mb-set-handpic${s.hand === "left" ? " mb-left-hand" : ""}`, h("span", "mb-hp-tools"), h("span", "mb-hp-art"), h("span", "mb-hp-side"), h("span", "mb-hp-bar"));
       pic.setAttribute("aria-hidden", "true");
-      out.push(
-        row(mt("mb.set.hand.label"), mt("mb.set.hand.msg"), h("div", "mb-set-handctl", pic, seg(mt("mb.set.hand.label"), [
-          { label: mt("mb.set.hand.right.btn"), value: "right" as const },
-          { label: mt("mb.set.hand.left.btn"), value: "left" as const },
-        ], s.hand, (v) => change({ id: "hand", value: v }))))
-      );
+      // ★V245g (D-M3 §9): 説明はスマホの形のときだけ新しい文（iPad は今のまま）。画面の大きさが変わっても合うように、2 つの文を持って CSS で切り替える
+      const handRow = row(mt("mb.set.hand.label"), mt("mb.set.hand.msg"), h("div", "mb-set-handctl", pic, seg(mt("mb.set.hand.label"), [
+        { label: mt("mb.set.hand.right.btn"), value: "right" as const },
+        { label: mt("mb.set.hand.left.btn"), value: "left" as const },
+      ], s.hand, (v) => change({ id: "hand", value: v }))));
+      const padHint = handRow.querySelector(".mb-set-hint") as HTMLElement | null;
+      if (padHint) {
+        padHint.classList.add("mb-hand-pad");
+        const phoneHint = txt("mb-set-hint mb-hand-phone", mt("mb.set.hand.phone.msg"));
+        phoneHint.style.display = "none"; // スマホの形（.mb-set-phone）のときだけ phoneScreens.css が出す
+        padHint.after(phoneHint);
+      }
+      out.push(handRow);
       out.push(row(mt("mb.set.flip.label"), mt("mb.set.flip.msg"), sw(mt("mb.set.flip.label"), s.flipPage, (v) => change({ id: "flipPage", value: v }))));
     } else if (cur === "feel") {
       out.push(row(mt("mb.set.fingerDraw.label"), mt("mb.set.fingerDraw.msg"), sw(mt("mb.set.fingerDraw.label"), fingerDrawShown(s), (v) => change({ id: "fingerDraw", value: v }), s.noFinger), null, s.noFinger ? "mb-dimrow" : ""));
@@ -273,8 +322,14 @@ export function openSettings(deps: SettingsDeps): SettingsHandle {
       out.push(h("div", "mb-set-warnbox", icon("warn", 22), txt("", mt("mb.set.uninstall.msg"))));
     } else if (cur === "about") {
       out.push(h("div", "mb-set-app", h("span", "mb-set-applogo"), h("div", "mb-set-rowtext", txt("mb-set-label", mt("mb.set.about.app.title", { version: deps.version })), txt("mb-set-hint", mt("mb.set.about.author.title")))));
-      for (const k of ["mb.set.about.terms.title", "mb.set.about.privacy.title", "mb.set.about.external.title", "mb.set.about.licenses.title", "mb.set.about.guide.title"] as const)
-        out.push(soonBtn("mb-set-link", mt(k), txt("mb-set-label", mt(k)), icon("chev-right", 20)));
+      for (const k of ["mb.set.about.terms.title", "mb.set.about.privacy.title", "mb.set.about.external.title", "mb.set.about.licenses.title", "mb.set.about.guide.title"] as const) {
+        // ★V246d: ［プライバシーポリシー］［ライセンス］は押せる（箱で要点と全文の URL を出す）。ほかは今のまま準備中の札
+        const legal = k === "mb.set.about.privacy.title" ? "privacy" : k === "mb.set.about.licenses.title" ? "licenses" : k === "mb.set.about.terms.title" ? "terms" : k === "mb.set.about.external.title" ? "external" : null;
+        out.push(legal ? btn("mb-set-link", mt(k), () => void legalBox(legal), txt("mb-set-label", mt(k)), icon("chev-right", 20)) : soonBtn("mb-set-link", mt(k), txt("mb-set-label", mt(k)), icon("chev-right", 20)));
+      }
+      // ★V245w (A-268): 動作の記録（利用者が自分で書き出して渡す）
+      const diagName = mt("mb.set.about.diag.title");
+      out.push(btn("mb-set-link", diagName, () => void diagLogBox(), txt("mb-set-label", diagName), icon("chev-right", 20)));
       out.push(txt("mb-set-legal", t("set.legal.disclaimer.msg")));
     }
     return out;
@@ -387,7 +442,8 @@ export function openSettings(deps: SettingsDeps): SettingsHandle {
   return handle;
 }
 
-/** 太さ 8 の見本の線（軽く入り、強く押して、抜く）。筆圧の曲線は振り分け層と同じ関数・太さの係数はコアと同じ（0.4 + 筆圧 × 1.2）。
+/** 太さ 8 の見本の線（軽く入り、強く押して、抜く）。描く画面のペンと同じ関数（raster.ts の strokeSegment）で、
+ *  コアの penOptions と同じ太さの式（8 × (0.4 + 筆圧 × 1.2) を丸める）で描く。色はインクと透明の 2 つだけ（縁をなめらかに塗らない）。
  *  色は変数から読む（配色を替えたら、行ごと組み直すので描き直る） */
 export function paintPressurePreview(cv: HTMLCanvasElement, curve: Parameters<typeof pressureCurve>[1]): void {
   const box = cv.parentElement;
@@ -395,7 +451,7 @@ export function paintPressurePreview(cv: HTMLCanvasElement, curve: Parameters<ty
   const cssW = Math.max(120, Math.floor(box.clientWidth - 24));
   const cssH = 64;
   // 1 ドットを CSS の 2px で描く（ドットの線に見える大きさ）
-  const w = Math.floor(cssW / 2);
+  const w = Math.min(RW, Math.floor(cssW / 2));
   const hh = Math.floor(cssH / 2);
   cv.width = w;
   cv.height = hh;
@@ -403,28 +459,57 @@ export function paintPressurePreview(cv: HTMLCanvasElement, curve: Parameters<ty
   cv.style.height = `${hh * 2}px`;
   const ctx = cv.getContext("2d");
   if (!ctx) return;
-  ctx.clearRect(0, 0, w, hh);
-  ctx.fillStyle = getComputedStyle(cv).color;
-  for (const d of pressurePreviewDots(w, hh, curve)) {
-    ctx.beginPath();
-    ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
-    ctx.fill();
+  const m = /rgba?\(\s*(\d+)[ ,]+(\d+)[ ,]+(\d+)/.exec(getComputedStyle(cv).color);
+  const rgb = m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [0, 0, 0];
+  const dots = pressurePreviewDots(w, hh, curve);
+  const img = ctx.createImageData(w, hh);
+  for (let i = 0; i < w * hh; i++) {
+    if (!dots[i]) continue; // 透明（アルファ 0）
+    img.data[i * 4] = rgb[0];
+    img.data[i * 4 + 1] = rgb[1];
+    img.data[i * 4 + 2] = rgb[2];
+    img.data[i * 4 + 3] = 255;
   }
+  ctx.putImageData(img, 0, 0);
 }
 
-/** 見本の線の点（画面を持たない計算） */
-export function pressurePreviewDots(w: number, hh: number, curve: Parameters<typeof pressureCurve>[1]): { x: number; y: number; r: number }[] {
-  const out: { x: number; y: number; r: number }[] = [];
+/** 見本の線の太さ（コアの penOptions と同じ式。筆圧 0.5 ちょうどは補正なし＝太さ 8） */
+export function pressurePreviewSize(pressure: number): number {
+  if (pressure > 0 && pressure !== 0.5) return Math.max(1, Math.round(PREVIEW_PEN * (0.4 + pressure * 1.2)));
+  return PREVIEW_PEN;
+}
+
+/** 見本の筆圧の列（0〜1・軽く入り → 強く押して → 抜く。曲線は振り分け層と同じ） */
+export function pressurePreviewCurve(u: number, curve: Parameters<typeof pressureCurve>[1]): number {
+  const raw = u < 0.45 ? 0.08 + (0.75 - 0.08) * Math.sin((u / 0.45) * (Math.PI / 2)) : 0.05 + (0.75 - 0.05) * Math.cos(((u - 0.45) / 0.55) * (Math.PI / 2));
+  return pressureCurve(raw, curve);
+}
+
+/** 見本の線の画素（画面を持たない計算）。w×hh の 0／1。ペンの関数は 320×240 の索引バッファに描くので、
+ *  その左上に描いて切り出す */
+export function pressurePreviewDots(w: number, hh: number, curve: Parameters<typeof pressureCurve>[1]): Uint8Array {
+  const buf = new Uint8Array(RW * RH);
   const x0 = 14;
   const x1 = w - 14;
   const n = Math.max(2, (x1 - x0) * 2);
+  let px = 0;
+  let py = 0;
   for (let i = 0; i <= n; i++) {
     const u = i / n;
-    // 軽く入り（0.08）→ 強く押して（0.75）→ 抜く（0.05）
-    const raw = u < 0.45 ? 0.08 + (0.75 - 0.08) * Math.sin((u / 0.45) * (Math.PI / 2)) : 0.05 + (0.75 - 0.05) * Math.cos(((u - 0.45) / 0.55) * (Math.PI / 2));
-    const p = pressureCurve(raw, curve);
-    const width = Math.max(1, 8 * (0.4 + p * 1.2));
-    out.push({ x: x0 + (x1 - x0) * u, y: hh / 2 + Math.sin(u * Math.PI * 1.3 + 0.4) * (hh * 0.14), r: width / 4 });
+    const size = pressurePreviewSize(pressurePreviewCurve(u, curve));
+    const x = Math.round(x0 + (x1 - x0) * u);
+    const y = Math.round(hh / 2 + Math.sin(u * Math.PI * 1.3 + 0.4) * (hh * 0.14));
+    const o: PenOptions = { size, color: 1, texture: "solid", seed: 0 };
+    if (i === 0) stamp(buf, x, y, o);
+    else strokeSegment(buf, px, py, x, y, o);
+    px = x;
+    py = y;
   }
+  const out = new Uint8Array(w * hh);
+  for (let y = 0; y < hh; y++) for (let x = 0; x < w; x++) out[y * w + x] = buf[y * RW + x] ? 1 : 0;
   return out;
 }
+
+const PREVIEW_PEN = 8;
+const RW = W;
+const RH = H;
